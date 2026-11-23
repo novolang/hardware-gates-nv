@@ -29,6 +29,9 @@
 //   [bom]
 //   part_field = "LCSC"                  # the symbol field that holds the part number
 //
+//   [exports]
+//   step = "optional"                    # a failed STEP export does not fail the gates (default required)
+//
 // An accepted violation does not fail a gate and is listed, with its
 // reason, in every report.  An `[[accept]]` with no reason is refused.
 // The gates never edit the project and never write an exclusion into it.
@@ -56,13 +59,15 @@ pub struct Level
 // what a KiCad warning counts as; `parity` is what a parity difference
 // between schematic and board counts as; `levels` and `accepts` are the rule
 // levels and the accepted violations; `part_field` is the symbol field
-// that holds the manufacturer's part number.
+// that holds the manufacturer's part number; `step` is `required` when a
+// failed STEP export fails the gates and `optional` when it does not.
 pub struct Policy
     schematic: Str
     board: Str
     warnings: Str
     parity: Str
     part_field: Str
+    step: Str
     levels: [Level]
     accepts: [Accept]
 
@@ -82,6 +87,7 @@ pub fn defaults() -> Policy []
         warnings: "warning",
         parity: "error",
         part_field: "LCSC",
+        step: "required",
         levels: [],
         accepts: [] }
 
@@ -136,6 +142,9 @@ pub fn parse(text: Str, file: Str) -> Result<Policy, HgFault> []
     let parity = hgtoml.get(es, "gates", "parity") ?? "error"
     if not is_level(parity)
         return Err(HgPolicy(file, 0, 0, "[gates] parity is \"${parity}\", which is not error, warning or ignore"))
+    let step = hgtoml.get(es, "exports", "step") ?? "required"
+    if step != "required" and step != "optional"
+        return Err(HgPolicy(file, 0, 0, "[exports] step is \"${step}\", which is not required or optional"))
     var levels: [Level] = []
     for l in levels_of(es, "erc", file)!
         list.push(levels, l)
@@ -149,6 +158,7 @@ pub fn parse(text: Str, file: Str) -> Result<Policy, HgFault> []
         warnings: warnings,
         parity: parity,
         part_field: hgtoml.get(es, "bom", "part_field") ?? "LCSC",
+        step: step,
         levels: levels,
         accepts: accepts })
 

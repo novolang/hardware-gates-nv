@@ -14,6 +14,9 @@ with the pre-1.0 rule that a breaking change bumps the MINOR number.
 - `hgreport`, the JSON reports of `kicad-cli sch erc` and `kicad-cli pcb drc`; `hgproject`, the exclusions of a project file; `hgjudge`, a verdict from a report, a policy and the exclusions.
 - `hgexport`, the Gerbers, drill files, positions, bill of materials, schematic PDF and STEP of a revision, with the flags of kicad-cli 10.0.8 looked up in the installed `--help`; `hgmanifest`, the manifest with SHA-256 hashes; `hgcli`, finding and running kicad-cli of release 8 to 10.
 
+- `[exports] step = "optional"` in the policy: a failed STEP export is reported and does not fail the gates.
+- A hierarchical design whose sheets sit beside the top schematic in `hardware/` is checked by the schematic that has the board's name.
+
 ### Known
 
 - `kicad-cli` of release 10.0.8 is the only one the tests ran.

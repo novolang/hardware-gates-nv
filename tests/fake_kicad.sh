@@ -10,6 +10,9 @@
 #   models   write the file and name three 3D models that were not found
 #   notjson  write "not json" as a report
 #   report   write a report with no violations
+#   clean    as report, and the drill export writes a drill file too
+#   stepfail as clean, but the STEP export exits 2 with KiCad's message
+#            about 3D models in VRML
 #
 # A `--help` answers with every flag the gates look for.
 mode="${FAKE_MODE:-ok}"
@@ -34,8 +37,10 @@ fi
 case "$mode" in
   empty) : > "$f" ;;
   notjson) echo "not json" > "$f" ;;
-  report)
+  report|clean|stepfail)
     case "$*" in
+      *"export drill"*) if [ "$mode" != "report" ]; then echo data > "${out}fake.drl"; fi ;;&
+      *"export step"*) if [ "$mode" = "stepfail" ]; then echo "Cannot use VRML models when exporting to non-mesh formats."; exit 2; fi ;;&
       *erc*) echo '{"source": "s.kicad_sch", "kicad_version": "10.0.8", "sheets": []}' > "$f" ;;
       *) echo '{"source": "b.kicad_pcb", "kicad_version": "10.0.8", "violations": []}' > "$f" ;;
     esac ;;

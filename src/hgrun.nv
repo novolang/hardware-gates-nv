@@ -71,6 +71,20 @@ fn project_file(hwdir: Str, named: Str, suffix: Str) -> Str [fs]
     else
         "${hwdir}/${n}"
 
+// The schematic of the project: the policy's name, or the only schematic
+// of `hwdir`, or, when a hierarchical design keeps its sheets beside the
+// top one, the schematic that has the board's name; else the empty string.
+fn schematic_of(hwdir: Str, named: Str, board: Str) -> Str [fs]
+    let s = project_file(hwdir, named, ".kicad_sch")
+    if s != "" or board == ""
+        s
+    else
+        let mate = str.slice(board, 0, str.len(board) - 10) + ".kicad_sch"
+        if fs.is_file(mate)
+            mate
+        else
+            ""
+
 // Deletes what an earlier run of the revision wrote.
 fn clean(rev_dir: Str) [fs]
     if fs.is_dir("${rev_dir}/gerber")
@@ -169,12 +183,13 @@ pub fn lines(g: Gate) -> [Str] []
 
 // Whether the project has a schematic or a board to check.
 fn has_project(hwdir: Str, policy: Policy) -> Bool [fs]
-    project_file(hwdir, policy.schematic, ".kicad_sch") != "" or project_file(hwdir, policy.board, ".kicad_pcb") != ""
+    let board = project_file(hwdir, policy.board, ".kicad_pcb")
+    board != "" or schematic_of(hwdir, policy.schematic, board) != ""
 
 // Runs the gates of a project that has a schematic or a board.
 fn run_project(hwdir: Str, rev: Str, k: Kicad, policy: Policy) -> Result<Gate, HgFault> [io, fs]
-    let sch = project_file(hwdir, policy.schematic, ".kicad_sch")
     let board = project_file(hwdir, policy.board, ".kicad_pcb")
+    let sch = schematic_of(hwdir, policy.schematic, board)
     let rev_dir = "${hwdir}/fab/${rev}"
     fs.mkdir_all(rev_dir)
     clean(rev_dir)
@@ -201,7 +216,7 @@ fn run_project(hwdir: Str, rev: Str, k: Kicad, policy: Policy) -> Result<Gate, H
         list.push(exports, hgexport.drill(k, board, rev_dir, newer))
         list.push(exports, hgexport.positions(k, board, rev_dir, newer))
         list.push(exports, hgexport.step(k, board, rev_dir, newer))
-    let passed = list.all(verdicts, v => v.passed) and list.all(exports, e => e.ok)
+    let passed = list.all(verdicts, v => v.passed) and list.all(exports, e => e.ok or e.name == "step" and policy.step == "optional")
     let g = Gate { rev: rev,
         rev_dir: rev_dir,
         kicad: k.version,

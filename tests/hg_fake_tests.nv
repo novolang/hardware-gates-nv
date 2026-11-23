@@ -122,6 +122,37 @@ fn test_the_policy_file_may_name_the_schematic_and_the_board() [io, fs]
         Ok(g)  => test.assert_eq(list.len(g.verdicts), 2)
 
 @test
+fn test_a_failed_step_export_fails_the_gates_unless_the_policy_makes_it_optional() [io, fs]
+    let root = project("fk9b")
+    match hgrun.run(root, "rev-A", fake("stepfail"))
+        Err(e) => test.assert_eq(e.message(), "")
+        Ok(g)  =>
+            test.assert_eq(g.passed, false)
+            test.assert(str.contains(hgrun.lines(g)[0], "FAIL"))
+    let root2 = project("fk9c")
+    fs.write("${root2}/hardware/gates.toml", "[exports]\nstep = \"optional\"\n")
+    match hgrun.run(root2, "rev-A", fake("stepfail"))
+        Err(e) => test.assert_eq(e.message(), "")
+        Ok(g)  =>
+            test.assert(g.passed)
+            test.assert_eq(list.len(list.filter(g.exports, e => not e.ok)), 1)
+            test.assert_eq(hgrun.lines(g)[0], "revision rev-A: pass (kicad-cli 10.0.0)")
+            test.assert_eq(hgrun.verify(root2, "rev-A"), [])
+
+@test
+fn test_a_hierarchical_design_with_its_sheets_beside_the_top_one_is_checked_by_the_schematic_of_the_boards_name() [io, fs]
+    let root = project("fk10b")
+    fs.write("${root}/hardware/sheet2.kicad_sch", "(kicad_sch)")
+    match hgrun.run(root, "rev-A", fake("report"))
+        Err(e) => test.assert_eq(e.message(), "")
+        Ok(g)  => test.assert_eq(list.len(g.verdicts), 2)
+    fs.write("${root}/hardware/p.kicad_pcb", "(kicad_pcb)")
+    test.assert_eq(hgcli.run("mv ${root}/hardware/p.kicad_pcb ${root}/hardware/q.kicad_pcb").status, 0)
+    match hgrun.run(root, "rev-A", fake("report"))
+        Err(e) => test.assert_eq(e.message(), "")
+        Ok(g)  => test.assert_eq(list.len(g.verdicts), 1)
+
+@test
 fn test_a_gates_file_that_is_not_json_is_reported_by_verify() [io, fs]
     let root = fresh("fk11")
     fs.mkdir_all("${root}/hardware/fab/rev-A")

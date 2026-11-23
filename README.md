@@ -57,7 +57,7 @@ erc: FAIL: 6 error(s), 9 warning(s), 0 accepted, 0 excluded, 0 ignored, of 15
     gates.json, gates.txt             the verdicts, for a program and for a person
 ```
 
-A run deletes what an earlier run of the same revision wrote, so a layer that is gone leaves no file behind. A project with no schematic skips the electrical rules, the bill of materials and the PDF.
+A run deletes what an earlier run of the same revision wrote, so a layer that is gone leaves no file behind. A project with no schematic skips the electrical rules, the bill of materials and the PDF. A design whose sheets sit beside the top one in `hardware/` is checked by the schematic that has the board's name; the policy's `[project] schematic` overrides it.
 
 ## The policy file
 
@@ -83,6 +83,9 @@ reason = "the connector's pads reach the edge on purpose"
 
 [bom]
 part_field = "LCSC"                # the symbol field that holds the manufacturer's part number
+
+[exports]
+step = "optional"                  # a failed STEP export does not fail the gates (default required)
 ```
 
 The file is read by `hgtoml`, which takes the forms of TOML above and nothing else: tables, arrays of tables, and keys whose values are double-quoted strings or `true` and `false`. Anything more is refused with its line and column. An `[[accept]]` with no reason is refused. An accepted violation does not fail a gate and is listed with its reason in every report. A rule set to `ignore` is only counted.
@@ -113,6 +116,7 @@ The export commands document no exit codes, so an export passes only when the co
 - The `exclusion` severity of a violation never appeared in a report; the reader handles it and counts it as an exclusion.
 - An ERC exclusion in a project file (see above).
 - A Gerber file holds its creation date and a STEP file a timestamp, so two runs do not write identical outputs. `gates.json` and `bom.csv` are identical.
+- A board whose 3D models are VRML files fails the STEP export (kicad-cli 10.0.8: "Cannot use VRML models when exporting to non-mesh formats"), as the KiCad demo `pic_programmer` does. A STEP file is not an input of a fabrication order, so `[exports] step = "optional"` keeps that failure from failing the gates; the report still lists it.
 - The ERC and the DRC need the project's libraries. A Flatpak without the project's library tables reports `lib_footprint_issues` and `lib_symbol_issues` as warnings, and the policy can ignore them.
 
 ## Tests

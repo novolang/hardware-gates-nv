@@ -36,12 +36,20 @@ fn test_no_file_means_kicads_severities_and_the_lcsc_field()
     test.assert_eq(p.warnings, "warning")
     test.assert_eq(p.parity, "error")
     test.assert_eq(p.part_field, "LCSC")
+    test.assert_eq(p.step, "required")
     test.assert_eq(p.schematic, "")
     test.assert_eq(list.len(p.levels), 0)
     test.assert_eq(list.len(p.accepts), 0)
     let empty = policy("")
     test.assert_eq(empty.warnings, "warning")
     test.assert_eq(empty.part_field, "LCSC")
+
+@test
+fn test_a_step_export_may_be_made_optional_and_any_other_word_is_refused()
+    test.assert_eq(policy("[exports]\nstep = \"optional\"\n").step, "optional")
+    test.assert_eq(policy("[exports]\nstep = \"required\"\n").step, "required")
+    test.assert_eq(refusal("[exports]\nstep = \"never\"\n"),
+        "gates.toml: [exports] step is \"never\", which is not required or optional")
 
 @test
 fn test_a_whole_policy_reads_with_its_levels_and_acceptances()
