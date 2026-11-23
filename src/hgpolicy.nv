@@ -1,0 +1,195 @@
+// hgpolicy — what a project counts as a failure, written in the
+// project's own TOML file.
+//
+// KiCad has its own severities: a rule is an error, a warning or ignored,
+// and the project file records which.  The gates take KiCad's verdict as
+// the start and let the project say more in `hardware/gates.toml`:
+//
+//   [project]
+//   schematic = "board.kicad_sch"        # relative to the file's directory
+//   board     = "board.kicad_pcb"
+//
+//   [gates]
+//   warnings  = "error"                  # what a KiCad warning counts as:
+//                                        # "error", "warning" (default) or "ignore"
+//   parity    = "error"                  # what a difference between the schematic and
+//                                        # the board counts as (default "error"): a
+//                                        # footprint with no symbol, a symbol with no
+//                                        # footprint, a pad on another net
+//
+//   [severity.drc]
+//   silk_overlap = "ignore"              # a rule by name: error, warning or ignore
+//
+//   [[accept]]                           # one violation the person has looked at
+//   tool   = "drc"
+//   type   = "copper_edge_clearance"
+//   item   = "J2"                        # optional: the item's description holds this
+//   reason = "the connector's pads reach the edge on purpose"
+//
+//   [bom]
+//   part_field = "LCSC"                  # the symbol field that holds the part number
+//
+// An accepted violation does not fail a gate and is listed, with its
+// reason, in every report.  An `[[accept]]` with no reason is refused.
+// The gates never edit the project and never write an exclusion into it.
+
+use hgfault
+use hgreport
+use hgtoml
+
+// One violation the person has accepted, and why.
+pub struct Accept
+    tool: Str
+    vtype: Str
+    item: Str
+    reason: Str
+
+// A rule's level in the policy.
+pub struct Level
+    tool: Str
+    vtype: Str
+    level: Str
+
+// The policy of a project.
+//
+// `schematic` and `board` name the files, or are empty; `warnings` is
+// what a KiCad warning counts as; `parity` is what a parity difference
+// between schematic and board counts as; `levels` and `accepts` are the rule
+// levels and the accepted violations; `part_field` is the symbol field
+// that holds the manufacturer's part number.
+pub struct Policy
+    schematic: Str
+    board: Str
+    warnings: Str
+    parity: Str
+    part_field: Str
+    levels: [Level]
+    accepts: [Accept]
+
+// The policy of a project with no file: KiCad's severities, a warning
+// stays a warning, a parity difference is an error, and the part number
+// is in the field `LCSC`.
+//
+// ```novo
+// use hgpolicy
+//
+// fn main() [io]
+//     println(hgpolicy.defaults().part_field)   // LCSC
+// ```
+pub fn defaults() -> Policy []
+    Policy { schematic: "",
+        board: "",
+        warnings: "warning",
+        parity: "error",
+        part_field: "LCSC",
+        levels: [],
+        accepts: [] }
+
+// Whether `s` is one of the three levels.
+fn is_level(s: Str) -> Bool
+    s == "error" or s == "warning" or s == "ignore"
+
+// The levels of the table `[severity.<tool>]`.
+fn levels_of(es: [Entry], tool: Str, file: Str) -> Result<[Level], HgFault>
+    var out: [Level] = []
+    for e in hgtoml.entries_of(es, "severity.${tool}")
+        if not is_level(e.value)
+            return Err(HgPolicy(file,
+                e.line,
+                1,
+                "[severity.${tool}] ${e.key} is \"${e.value}\", which is not error, warning or ignore"))
+        list.push(out, Level { tool: tool, vtype: e.key, level: e.value })
+    Ok(out)
+
+// The table `accept#n` as an acceptance.
+fn accept_of(es: [Entry], n: Int, file: Str) -> Result<Accept, HgFault>
+    let t = "accept#${n}"
+    let tool = hgtoml.get(es, t, "tool") ?? ""
+    let vtype = hgtoml.get(es, t, "type") ?? ""
+    let reason = hgtoml.get(es, t, "reason") ?? ""
+    if tool != "erc" and tool != "drc"
+        return Err(HgPolicy(file, 0, 0, "accept #${n} has the tool \"${tool}\", which is not erc or drc"))
+    if vtype == ""
+        return Err(HgPolicy(file, 0, 0, "accept #${n} names no violation type"))
+    if str.trim(reason) == ""
+        return Err(HgPolicy(file,
+            0,
+            0,
+            "accept #${n} (${tool} ${vtype}) gives no reason: an accepted violation says why"))
+    Ok(Accept { tool: tool, vtype: vtype, item: hgtoml.get(es, t, "item") ?? "", reason: reason })
+
+// Reads the policy in `text`; `file` names it in a fault.
+//
+// ```novo
+// use hgpolicy
+//
+// fn main() [io]
+//     match hgpolicy.parse("[gates]\nwarnings = \"error\"\n", "gates.toml")
+//         Err(e) => println(e.message())
+//         Ok(p)  => println(p.warnings)   // error
+// ```
+pub fn parse(text: Str, file: Str) -> Result<Policy, HgFault> []
+    let es = hgtoml.parse(text, file)!
+    let warnings = hgtoml.get(es, "gates", "warnings") ?? "warning"
+    if not is_level(warnings)
+        return Err(HgPolicy(file, 0, 0, "[gates] warnings is \"${warnings}\", which is not error, warning or ignore"))
+    let parity = hgtoml.get(es, "gates", "parity") ?? "error"
+    if not is_level(parity)
+        return Err(HgPolicy(file, 0, 0, "[gates] parity is \"${parity}\", which is not error, warning or ignore"))
+    var levels: [Level] = []
+    for l in levels_of(es, "erc", file)!
+        list.push(levels, l)
+    for l in levels_of(es, "drc", file)!
+        list.push(levels, l)
+    var accepts: [Accept] = []
+    for n in 1..hgtoml.table_count(es, "accept") + 1
+        list.push(accepts, accept_of(es, n, file)!)
+    Ok(Policy { schematic: hgtoml.get(es, "project", "schematic") ?? "",
+        board: hgtoml.get(es, "project", "board") ?? "",
+        warnings: warnings,
+        parity: parity,
+        part_field: hgtoml.get(es, "bom", "part_field") ?? "LCSC",
+        levels: levels,
+        accepts: accepts })
+
+// The level the policy gives a violation: the rule's own level when the
+// policy names the rule, else KiCad's, with a warning taken at the level
+// `[gates] warnings` says.  `ignore` drops the violation.
+//
+// ```novo
+// use hgpolicy
+//
+// fn main() [io]
+//     let p = hgpolicy.defaults()
+//     println(hgpolicy.level_of(p, "drc", "clearance", "error"))   // error
+// ```
+pub fn level_of(p: Policy, tool: Str, vtype: Str, severity: Str) -> Str []
+    match list.find(p.levels, l => l.tool == tool and l.vtype == vtype)
+        Some(l) => l.level
+        None    => if severity == "warning"
+            p.warnings
+        else
+            severity
+
+// The level of a violation: as `level_of`, except that a parity
+// difference between schematic and board that KiCad reports as a
+// warning takes the policy's `parity` level.
+pub fn level_for(p: Policy, v: Violation) -> Str []
+    let kicad = if v.kind == "parity" and v.severity == "warning"
+        p.parity
+    else
+        v.severity
+    level_of(p, v.tool, v.vtype, kicad)
+
+// The accepted violation that covers `v`, if the policy has one.
+//
+// An `[[accept]]` covers a violation of its tool and type, and, when it
+// gives an `item`, only one whose items' descriptions or whose own
+// description hold that text.
+pub fn accepted(p: Policy, v: Violation) -> ?Accept []
+    list.find(p.accepts, a => a.tool == v.tool and a.vtype == v.vtype and covers(a.item, v))
+
+// Whether the text `item` occurs in the description of `v` or of one of
+// its items; the empty text occurs in every violation.
+fn covers(item: Str, v: Violation) -> Bool
+    item == "" or str.contains(v.description, item) or list.any(v.items, i => str.contains(i.description, item))

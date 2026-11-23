@@ -1,0 +1,78 @@
+// hg_manifest_tests — the manifest of a revision directory: what it
+// lists, and what `verify` says when a design file or an output changes.
+
+use std.test
+use std.fs
+use std.process
+use hgmanifest
+
+// A fresh directory `name` under tests/_work, as its path.
+fn fresh(name: Str) -> Str [io, fs]
+    let dir = "tests/_work/${name}"
+    process.run("rm -rf ${dir}")
+    fs.mkdir_all(dir)
+    dir
+
+@test
+fn test_the_manifest_lists_inputs_and_outputs_sorted_with_their_hashes() [io, fs]
+    let dir = fresh("man1")
+    fs.mkdir_all("${dir}/design")
+    fs.mkdir_all("${dir}/rev/gerber")
+    fs.write("${dir}/design/b.kicad_pcb", "board")
+    fs.write("${dir}/design/a.kicad_sch", "sheet")
+    fs.write("${dir}/rev/pos.csv", "x")
+    fs.write("${dir}/rev/gerber/f.gtl", "y")
+    let text = hgmanifest.build("10.0.8",
+        "${dir}/design",
+        ["b.kicad_pcb", "a.kicad_sch"],
+        "${dir}/rev",
+        ["pos.csv", "gerber/f.gtl"])
+    test.assert(str.contains(text, "\"kicad\": \"10.0.8\""))
+    test.assert(str.contains(text, "hardware-gates-nv 0.1.0"))
+    let a = str.index(text, "a.kicad_sch") ?? 0
+    let b = str.index(text, "b.kicad_pcb") ?? 0
+    let g = str.index(text, "gerber/f.gtl") ?? 0
+    let p = str.index(text, "pos.csv") ?? 0
+    test.assert(a < b)
+    test.assert(g < p)
+    test.assert(str.contains(text, "78af7bdb5626eb0a046772b3edda705ca9e60ba7af0960eea89f7fa201d685a8"))
+    test.assert_eq(hgmanifest.verify(text, "${dir}/design", "${dir}/rev"), [])
+
+@test
+fn test_a_changed_design_file_a_changed_output_and_a_missing_one_are_each_named() [io, fs]
+    let dir = fresh("man2")
+    fs.mkdir_all("${dir}/design")
+    fs.mkdir_all("${dir}/rev")
+    fs.write("${dir}/design/a.kicad_pcb", "one")
+    fs.write("${dir}/design/b.kicad_sch", "two")
+    fs.write("${dir}/rev/o.csv", "three")
+    fs.write("${dir}/rev/p.csv", "four")
+    let text = hgmanifest.build("9.0.1", "${dir}/design", ["a.kicad_pcb", "b.kicad_sch"], "${dir}/rev", ["o.csv", "p.csv"])
+    fs.write("${dir}/design/a.kicad_pcb", "changed")
+    fs.delete("${dir}/design/b.kicad_sch")
+    fs.write("${dir}/rev/o.csv", "edited")
+    fs.delete("${dir}/rev/p.csv")
+    let problems = hgmanifest.verify(text, "${dir}/design", "${dir}/rev")
+    test.assert_eq(problems, ["design file a.kicad_pcb changed since the outputs were made",
+        "design file b.kicad_sch is gone",
+        "output o.csv changed after it was made",
+        "output p.csv is gone"])
+
+@test
+fn test_a_manifest_that_is_not_json_is_reported() [fs]
+    test.assert_eq(hgmanifest.verify("nope", "a", "b"), ["the manifest is not JSON"])
+    test.assert_eq(hgmanifest.verify("{}", "a", "b"), [])
+
+@test
+fn test_the_outputs_of_a_directory_are_its_files_and_its_gerbers_without_the_reports() [io, fs]
+    let dir = fresh("man3")
+    fs.mkdir_all("${dir}/gerber")
+    for n in ["bom.csv", "pos.csv", "gates.json", "gates.txt", "erc.json", "drc.json", "manifest.json"]
+        fs.write("${dir}/${n}", "x")
+    fs.write("${dir}/gerber/a.gtl", "x")
+    fs.write("${dir}/gerber/b.drl", "x")
+    test.assert_eq(hgmanifest.outputs_of(dir), ["bom.csv", "gerber/a.gtl", "gerber/b.drl", "pos.csv"])
+    let bare = fresh("man4")
+    fs.write("${bare}/only.csv", "x")
+    test.assert_eq(hgmanifest.outputs_of(bare), ["only.csv"])
+    test.assert_eq(hgmanifest.FILE, "manifest.json")

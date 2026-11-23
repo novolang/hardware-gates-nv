@@ -1,0 +1,172 @@
+// hg_judge_tests — a report and a policy make a verdict, and the project
+// file's exclusions are listed and not hidden.
+
+use std.test
+use hgreport
+use hgpolicy
+use hgproject
+use hgjudge
+
+// A violation with one item at (1.5, 2) and the given uuids.
+fn viol(vtype: Str, severity: Str, kind: Str, uuid: Str, item: Str) -> Violation
+    Violation { tool: "drc",
+        vtype: vtype,
+        severity: severity,
+        description: "d ${vtype}",
+        sheet: "",
+        kind: kind,
+        items: [Item { description: item, x: 1.5, y: 2.0, uuid: uuid }] }
+
+// A DRC report of the violations.
+fn report(vs: [Violation]) -> Report
+    Report { tool: "drc", source: "b.kicad_pcb", version: "10.0.8", violations: vs }
+
+fn policy(text: Str) -> Policy
+    match hgpolicy.parse(text, "gates.toml")
+        Ok(p)  => p
+        Err(_) => hgpolicy.defaults()
+
+@test
+fn test_a_report_with_an_error_fails_and_one_with_only_warnings_passes()
+    let bad = hgjudge.judge(report([viol("clearance", "error", "violation", "a", "Track"),
+        viol("silk_overlap", "warning", "violation", "b", "Text")]),
+    hgpolicy.defaults(), [])
+    test.assert_eq(bad.passed, false)
+    test.assert_eq(list.len(bad.errors), 1)
+    test.assert_eq(list.len(bad.warnings), 1)
+    test.assert_eq(bad.total, 2)
+    test.assert_eq(bad.tool, "drc")
+    test.assert_eq(bad.source, "b.kicad_pcb")
+    let warn = hgjudge.judge(report([viol("silk_overlap", "warning", "violation", "b", "Text")]), hgpolicy.defaults(), [])
+    test.assert(warn.passed)
+    test.assert(hgjudge.judge(report([]), hgpolicy.defaults(), []).passed)
+
+@test
+fn test_warnings_as_errors_and_ignored_rules_change_the_verdict()
+    let r = report([viol("silk_overlap", "warning", "violation", "b", "Text"),
+        viol("lib_footprint_issues", "warning", "violation", "c", "Footprint R1")])
+    let strict = hgjudge.judge(r, policy("[gates]\nwarnings = \"error\"\n"), [])
+    test.assert_eq(strict.passed, false)
+    test.assert_eq(list.len(strict.errors), 2)
+    let lax = hgjudge.judge(r,
+        policy("[gates]\nwarnings = \"error\"\n[severity.drc]\nsilk_overlap = \"ignore\"\nlib_footprint_issues = \"ignore\"\n"),
+        [])
+    test.assert(lax.passed)
+    test.assert_eq(lax.ignored, 2)
+    test.assert_eq(list.len(lax.errors), 0)
+
+@test
+fn test_an_accepted_violation_does_not_fail_and_is_listed_with_its_reason()
+    let p = policy("[[accept]]\ntool = \"drc\"\ntype = \"copper_edge_clearance\"\nitem = \"J2\"\nreason = \"on purpose\"\n")
+    let r = report([viol("copper_edge_clearance", "error", "violation", "a", "PTH pad 1 of J2"),
+        viol("copper_edge_clearance", "error", "violation", "b", "PTH pad 1 of J3")])
+    let v = hgjudge.judge(r, p, [])
+    test.assert_eq(v.passed, false)
+    test.assert_eq(list.len(v.errors), 1)
+    test.assert_eq(list.len(v.accepted), 1)
+    test.assert_eq(v.accepted[0].reason, "on purpose")
+    test.assert(str.contains(v.errors[0].text, "J3"))
+    let only = hgjudge.judge(report([viol("copper_edge_clearance", "error", "violation", "a", "PTH pad 1 of J2")]), p, [])
+    test.assert(only.passed)
+
+@test
+fn test_a_parity_difference_is_an_error_unless_the_policy_says_otherwise()
+    let r = report([viol("missing_footprint", "warning", "parity", "a", "R3")])
+    test.assert_eq(hgjudge.judge(r, hgpolicy.defaults(), []).passed, false)
+    test.assert(hgjudge.judge(r, policy("[gates]\nparity = \"warning\"\n"), []).passed)
+
+@test
+fn test_a_violation_kicad_marks_as_an_exclusion_is_counted_and_listed_and_never_fails()
+    let r = report([viol("clearance", "exclusion", "violation", "a", "Track")])
+    let v = hgjudge.judge(r, hgpolicy.defaults(), [])
+    test.assert(v.passed)
+    test.assert_eq(v.excluded, 1)
+    test.assert_eq(list.len(v.exclusions), 1)
+    test.assert_eq(v.exclusions[0].reason, "excluded in KiCad")
+    test.assert_eq(v.total, 1)
+
+@test
+fn test_a_violation_the_project_excludes_is_matched_by_rule_and_item_uuids()
+    let pro = "{\"board\": {\"design_settings\": {\"drc_exclusions\": [[\"clearance|1|2|aaa|bbb\", \"checked on the bench\"], [\"via_dangling|3|4|ccc|00000000-0000-0000-0000-000000000000\", \"test point\"]]}}}"
+    let xs = hgproject.drc_exclusions(pro)
+    test.assert_eq(list.len(xs), 2)
+    let two = Violation { tool: "drc", vtype: "clearance", severity: "error", description: "d", sheet: "", kind: "violation", items: [Item { description: "a", x: 0.0, y: 0.0, uuid: "aaa" },
+        Item { description: "b", x: 0.0, y: 0.0, uuid: "bbb" }] }
+    let other = Violation { tool: "drc", vtype: "clearance", severity: "error", description: "d", sheet: "", kind: "violation", items: [Item { description: "a", x: 0.0, y: 0.0, uuid: "aaa" },
+        Item { description: "b", x: 0.0, y: 0.0, uuid: "zzz" }] }
+    let one = viol("via_dangling", "warning", "violation", "ccc", "Via")
+    let v = hgjudge.judge(report([two, other, one]), hgpolicy.defaults(), xs)
+    test.assert_eq(v.excluded, 2)
+    test.assert_eq(list.len(v.errors), 1)
+    test.assert_eq(v.exclusions[0].reason, "checked on the bench")
+    test.assert_eq(v.exclusions[1].reason, "test point")
+    test.assert_eq(v.passed, false)
+
+@test
+fn test_the_text_of_a_violation_names_its_place_its_rule_and_its_items()
+    let v = viol("clearance", "error", "violation", "a", "Track on F.Cu")
+    test.assert_eq(hgjudge.text_of("b.kicad_pcb", v),
+        "b.kicad_pcb (1.5, 2) mm: d clearance [clearance]: Track on F.Cu")
+    let sheet = Violation { tool: "erc",
+        vtype: "pin_not_connected",
+        severity: "error",
+        description: "Pin not connected",
+        sheet: "/Power/",
+        kind: "violation",
+        items: [] }
+    test.assert_eq(hgjudge.text_of("a.kicad_sch", sheet),
+        "a.kicad_sch sheet /Power/: Pin not connected [pin_not_connected]")
+    let two = Violation { tool: "drc", vtype: "x", severity: "error", description: "d", sheet: "", kind: "violation", items: [Item { description: "i1", x: 0.0, y: 0.0, uuid: "" },
+        Item { description: "i2", x: 3.0, y: 0.0, uuid: "" }] }
+    test.assert_eq(hgjudge.text_of("b", two), "b (0, 0) mm: d [x]: i1; i2")
+
+@test
+fn test_the_lines_of_a_verdict_head_the_counts_and_list_every_finding()
+    let p = policy("[[accept]]\ntool = \"drc\"\ntype = \"a\"\nreason = \"r\"\n")
+    let pro = "{\"board\": {\"design_settings\": {\"drc_exclusions\": [[\"x|1|2|u|00000000-0000-0000-0000-000000000000\", \"c\"]]}}}"
+    let r = report([viol("e", "error", "violation", "1", "i"),
+        viol("w", "warning", "violation", "2", "i"),
+        viol("a", "error", "violation", "3", "i"),
+        viol("x", "error", "violation", "u", "i")])
+    let ls = hgjudge.lines(hgjudge.judge(r, p, hgproject.drc_exclusions(pro)))
+    test.assert_eq(ls[0], "drc: FAIL: 1 error(s), 1 warning(s), 1 accepted, 1 excluded, 0 ignored, of 4")
+    test.assert(str.starts_with(ls[1], "  error    b.kicad_pcb (1.5, 2) mm"))
+    test.assert(str.starts_with(ls[2], "  warning  "))
+    test.assert(str.ends_with(ls[3], " -- r"))
+    test.assert(str.starts_with(ls[4], "  excluded "))
+    test.assert(str.ends_with(ls[4], " -- c"))
+    test.assert_eq(hgjudge.lines(hgjudge.judge(report([]), p, []))[0],
+        "drc: pass: 0 error(s), 0 warning(s), 0 accepted, 0 excluded, 0 ignored, of 0")
+
+@test
+fn test_the_projects_exclusions_read_from_its_file_and_a_bad_file_holds_none()
+    test.assert_eq(list.len(hgproject.drc_exclusions("not json")), 0)
+    test.assert_eq(list.len(hgproject.drc_exclusions("{}")), 0)
+    test.assert_eq(list.len(hgproject.drc_exclusions("{\"board\": {}}")), 0)
+    test.assert_eq(list.len(hgproject.drc_exclusions("{\"board\": {\"design_settings\": {}}}")), 0)
+    test.assert_eq(list.len(hgproject.drc_exclusions("{\"board\": {\"design_settings\": {\"drc_exclusions\": [[\"too|few|parts\", \"c\"]]}}}")),
+        0)
+    let x = hgproject.drc_exclusions("{\"board\": {\"design_settings\": {\"drc_exclusions\": [[\"clearance|1|2|m|a\", \"why\"]]}}}")
+    test.assert_eq(x[0].vtype, "clearance")
+    test.assert_eq(x[0].main, "m")
+    test.assert_eq(x[0].aux, "a")
+    test.assert_eq(x[0].comment, "why")
+    let erc = Violation { tool: "erc", vtype: "clearance", severity: "error", description: "d", sheet: "/", kind: "violation", items: [Item { description: "i", x: 0.0, y: 0.0, uuid: "m" },
+        Item { description: "j", x: 0.0, y: 0.0, uuid: "a" }] }
+    test.assert_eq(hgproject.excludes(x[0], erc), false)
+    let none = Violation { tool: "drc",
+        vtype: "clearance",
+        severity: "error",
+        description: "d",
+        sheet: "",
+        kind: "violation",
+        items: [] }
+    test.assert_eq(hgproject.excludes(x[0], none), false)
+
+@test
+fn test_the_recorded_cm5_style_exclusion_keys_have_five_parts()
+    let key = "courtyards_overlap|100221000|45955000|11659109-eea0-488c-af3a-a134aa53be7b|86b7aa3e-5fae-4956-9584-486046f4c3e7"
+    let xs = hgproject.drc_exclusions("{\"board\": {\"design_settings\": {\"drc_exclusions\": [[\"${key}\", \"Intentional Overlap\"]]}}}")
+    test.assert_eq(xs[0].main, "11659109-eea0-488c-af3a-a134aa53be7b")
+    test.assert_eq(xs[0].aux, "86b7aa3e-5fae-4956-9584-486046f4c3e7")
+    test.assert_eq(hgproject.NO_ITEM, "00000000-0000-0000-0000-000000000000")

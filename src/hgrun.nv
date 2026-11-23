@@ -1,0 +1,252 @@
+// hgrun — all the gates of a revision, in one call.
+//
+// The layout is
+//
+//   <root>/hardware/gates.toml            the policy (optional)
+//   <root>/hardware/<name>.kicad_sch      the schematic
+//   <root>/hardware/<name>.kicad_pcb      the board
+//   <root>/hardware/fab/<rev>/            everything a run writes:
+//       erc.json, drc.json                the reports as KiCad wrote them
+//       gerber/                           Gerbers, drill files, drill map
+//       pos.csv, bom.csv                  positions and bill of materials
+//       schematic.pdf, board.step
+//       manifest.json                     the files above with their hashes
+//       gates.json, gates.txt             the verdicts, for a program and for a person
+//
+// The schematic and the board are the policy's `[project]` names or, when
+// it names none, the one file of each kind in `hardware/`.  A project with
+// no schematic skips the electrical rules, the bill of materials and the
+// PDF; one with no board skips the rest.  A run deletes what an earlier
+// run of the same revision wrote, so a layer that is gone does not leave
+// its file behind.
+//
+// A revision passes when the ERC and the DRC pass under the policy and
+// every export passed.  `gates.json` records which, and `verify` reads it
+// back with the manifest: a later run, or the fabrication package, asks
+// `verify` before it trusts a revision directory.
+
+use std.fs
+use std.json
+use hgfault
+use hgcli
+use hgreport
+use hgpolicy
+use hgjudge
+use hgexport
+use hgmanifest
+use hgproject
+
+// The result of running the gates of a revision.
+//
+// `verdicts` holds the ERC verdict and then the DRC verdict, each only if
+// it was run.  `exports` holds one entry for each export that was run.
+pub struct Gate
+    rev: Str
+    rev_dir: Str
+    kicad: Str
+    verdicts: [Verdict]
+    exports: [Export]
+    passed: Bool
+
+// The file in `dir` that ends with `suffix`, when there is exactly one.
+fn only_with(dir: Str, suffix: Str) -> Str [fs]
+    let hits = list.filter(fs.read_dir(dir), n => str.ends_with(n, suffix))
+    if list.len(hits) == 1
+        // The element is bound before it is answered: answering `hits[0]`
+        // itself leaks one `Str` when the list came from `fs.read_dir`.
+        let one = hits[0]
+        one
+    else
+        ""
+
+// The path of the project file of one kind: the policy's name, or the
+// only file of that kind in `hwdir`, or the empty string.
+fn project_file(hwdir: Str, named: Str, suffix: Str) -> Str [fs]
+    let n = if named != ""
+        named
+    else
+        only_with(hwdir, suffix)
+    if n == ""
+        ""
+    else
+        "${hwdir}/${n}"
+
+// Deletes what an earlier run of the revision wrote.
+fn clean(rev_dir: Str) [fs]
+    if fs.is_dir("${rev_dir}/gerber")
+        for n in fs.read_dir("${rev_dir}/gerber")
+            fs.delete("${rev_dir}/gerber/${n}")
+    for n in fs.read_dir(rev_dir)
+        if fs.is_file("${rev_dir}/${n}")
+            fs.delete("${rev_dir}/${n}")
+
+// The project file that goes with a board file: the same name with the
+// extension `.kicad_pro`.
+fn pro_of(board: Str) -> Str
+    str.slice(board, 0, str.len(board) - 10) + ".kicad_pro"
+
+// The policy of the project at `hwdir`: its `gates.toml` when there is one.
+fn policy_of(hwdir: Str) -> Result<Policy, HgFault> [fs]
+    match fs.read("${hwdir}/gates.toml")
+        None    => Ok(hgpolicy.defaults())
+        Some(t) => hgpolicy.parse(t, "${hwdir}/gates.toml")
+
+// Reads the report `file` of `tool` and judges it.
+fn judged_report(tool: Str, file: Str, p: Policy, xs: [Exclusion]) -> Result<Verdict, HgFault> [fs]
+    match fs.read(file)
+        None    => Err(HgFile(file, "the command wrote no report"))
+        Some(t) =>
+            match hgreport.parse(tool, t, file)
+                Err(e) => Err(e)
+                Ok(r)  => Ok(hgjudge.judge(r, p, xs))
+
+// Runs one rule check and judges its report.
+fn rule_check(k: Kicad, tool: Str, file: Str, extra: Str, rev_dir: Str, p: Policy,
+              xs: [Exclusion]) -> Result<Verdict, HgFault> [io, fs]
+    let sub = if tool == "erc"
+        "sch erc"
+    else
+        "pcb drc"
+    let cmd = "${k.cmd} ${sub} --format json --severity-all${extra} -o ${hgcli.quote("${rev_dir}/${tool}.json")} ${hgcli.quote(file)}"
+    let ran = hgcli.run(cmd)
+    if ran.status != 0
+        Err(HgTool(cmd, ran.status, str.trim(ran.output)))
+    else
+        judged_report(tool, "${rev_dir}/${tool}.json", p, xs)
+
+// The newest modification time of the files, as the time the exports
+// must not be older than.
+fn newest(files: [Str]) -> Int [fs]
+    var t = 0
+    for f in files
+        t = math.max(t, fs.file_mtime(f) ?? 0)
+    t
+
+// The JSON of one finding list.
+fn findings_json(fs_: [Finding]) -> JsonValueH
+    json.array(list.map(fs_, f => json.object([("level", json.string(f.level)),
+        ("rule", json.string(f.vtype)),
+        ("text", json.string(f.text)),
+        ("reason", json.string(f.reason))])))
+
+// The JSON of one verdict.
+fn verdict_json(v: Verdict) -> JsonValueH
+    json.object([("tool", json.string(v.tool)),
+        ("source", json.string(v.source)),
+        ("passed", json.bool(v.passed)),
+        ("errors", findings_json(v.errors)),
+        ("warnings", findings_json(v.warnings)),
+        ("accepted", findings_json(v.accepted)),
+        ("exclusions", findings_json(v.exclusions)),
+        ("excluded", json.int(v.excluded)),
+        ("ignored", json.int(v.ignored)),
+        ("total", json.int(v.total))])
+
+// The JSON of one export.
+fn export_json(e: Export) -> JsonValueH
+    json.object([("name", json.string(e.name)),
+        ("ok", json.bool(e.ok)),
+        ("files", json.array(list.map(e.files, f => json.string(f)))),
+        ("detail", json.string(e.detail))])
+
+// The text of `gates.json`.
+fn gates_json(g: Gate) -> Str
+    json.pretty(json.object([("revision", json.string(g.rev)),
+        ("kicad", json.string(g.kicad)),
+        ("passed", json.bool(g.passed)),
+        ("verdicts", json.array(list.map(g.verdicts, v => verdict_json(v)))),
+        ("exports", json.array(list.map(g.exports, e => export_json(e))))])) + "\n"
+
+// The gate as lines of text for a person.
+pub fn lines(g: Gate) -> [Str] []
+    var out: [Str] = ["revision ${g.rev}: ${if g.passed then "pass" else "FAIL"} (kicad-cli ${g.kicad})"]
+    for v in g.verdicts
+        for l in hgjudge.lines(v)
+            list.push(out, l)
+    for e in g.exports
+        list.push(out, "export ${e.name}: ${if e.ok then "ok" else "FAIL"}: ${e.detail}")
+    out
+
+// Whether the project has a schematic or a board to check.
+fn has_project(hwdir: Str, policy: Policy) -> Bool [fs]
+    project_file(hwdir, policy.schematic, ".kicad_sch") != "" or project_file(hwdir, policy.board, ".kicad_pcb") != ""
+
+// Runs the gates of a project that has a schematic or a board.
+fn run_project(hwdir: Str, rev: Str, k: Kicad, policy: Policy) -> Result<Gate, HgFault> [io, fs]
+    let sch = project_file(hwdir, policy.schematic, ".kicad_sch")
+    let board = project_file(hwdir, policy.board, ".kicad_pcb")
+    let rev_dir = "${hwdir}/fab/${rev}"
+    fs.mkdir_all(rev_dir)
+    clean(rev_dir)
+    let newer = newest(list.filter([sch, board], f => f != ""))
+    var verdicts: [Verdict] = []
+    var exports: [Export] = []
+    if sch != ""
+        list.push(verdicts, rule_check(k, "erc", sch, "", rev_dir, policy, [])!)
+        list.push(exports, hgexport.bom(k, sch, policy.part_field, rev_dir, newer))
+        list.push(exports, hgexport.schematic_pdf(k, sch, rev_dir, newer))
+    if board != ""
+        let parity = if sch != ""
+            " --schematic-parity"
+        else
+            ""
+        list.push(verdicts, rule_check(k,
+            "drc",
+            board,
+            parity,
+            rev_dir,
+            policy,
+            hgproject.drc_exclusions(fs.read(pro_of(board)) ?? ""))!)
+        list.push(exports, hgexport.gerbers(k, board, rev_dir, newer))
+        list.push(exports, hgexport.drill(k, board, rev_dir, newer))
+        list.push(exports, hgexport.positions(k, board, rev_dir, newer))
+        list.push(exports, hgexport.step(k, board, rev_dir, newer))
+    let passed = list.all(verdicts, v => v.passed) and list.all(exports, e => e.ok)
+    let g = Gate { rev: rev,
+        rev_dir: rev_dir,
+        kicad: k.version,
+        verdicts: verdicts,
+        exports: exports,
+        passed: passed }
+    fs.write("${rev_dir}/gates.json", gates_json(g))
+    fs.write("${rev_dir}/gates.txt", str.join(lines(g), "\n") + "\n")
+    var inputs: [Str] = []
+    for f in [sch, board, "${hwdir}/gates.toml"]
+        if f != "" and fs.is_file(f)
+            list.push(inputs, str.slice(f, str.len(hwdir) + 1, str.len(f)))
+    fs.write("${rev_dir}/${hgmanifest.FILE}",
+        hgmanifest.build(k.version, hwdir, inputs, rev_dir, hgmanifest.outputs_of(rev_dir)))
+    Ok(g)
+
+// Runs every gate of the revision `rev` of the project under `root`.
+pub fn run(root: Str, rev: Str, k: Kicad) -> Result<Gate, HgFault> [io, fs]
+    let hwdir = "${root}/hardware"
+    match policy_of(hwdir)
+        Err(e)     => Err(e)
+        Ok(policy) =>
+            if has_project(hwdir, policy)
+                run_project(hwdir, rev, k, policy)
+            else
+                Err(HgFile(hwdir, "no schematic and no board: name them under [project] in gates.toml"))
+
+// Whether the revision directory is still the product of the design
+// checked in: `gates.json` says it passed, and the manifest's hashes
+// agree with the files.  Every line of the answer is one reason it is not.
+pub fn verify(root: Str, rev: Str) -> [Str] [fs]
+    let hwdir = "${root}/hardware"
+    let rev_dir = "${hwdir}/fab/${rev}"
+    var out: [Str] = []
+    match fs.read("${rev_dir}/gates.json")
+        None    => list.push(out, "${rev_dir}/gates.json is missing: the gates have not run")
+        Some(t) =>
+            match json.parse(t)
+                None    => list.push(out, "gates.json is not JSON")
+                Some(d) =>
+                    if (json.get_bool(d, "passed") ?? false) == false
+                        list.push(out, "the gates of revision ${rev} did not pass")
+    match fs.read("${rev_dir}/${hgmanifest.FILE}")
+        None    => list.push(out, "${rev_dir}/${hgmanifest.FILE} is missing")
+        Some(t) =>
+            for p in hgmanifest.verify(t, hwdir, rev_dir)
+                list.push(out, p)
+    out

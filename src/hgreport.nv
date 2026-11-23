@@ -1,0 +1,115 @@
+// hgreport — the JSON reports of `kicad-cli sch erc` and `kicad-cli pcb
+// drc`, read into violations.
+//
+// Both reports come from `--format json`.  The ERC report has the key
+// `sheets`, one entry for each sheet of the schematic with a `path` and
+// its `violations`.  The DRC report has the key `violations` at its top
+// level, and also `unconnected_items` and `schematic_parity`, which hold
+// items of the same shape.  A violation has a `type` (the rule's name), a
+// `severity` (`error`, `warning` or `exclusion`), a `description` and
+// `items`, each with a `description` and a `pos` of millimetres.  This
+// was read on the reports KiCad 10.0.8 wrote, and the schema URL a report
+// names (`https://schemas.kicad.org/erc.v1.json` and `drc.v1.json`) is
+// the format's own name.
+
+use std.json
+use hgfault
+
+// One item a violation is about: a symbol, a pad, a track.
+pub struct Item
+    description: Str
+    x: Float
+    y: Float
+    uuid: Str
+
+// One violation as KiCad reported it.
+//
+// `tool` is `erc` or `drc`.  `sheet` is the sheet path of an ERC
+// violation and the empty string for a DRC violation.  `kind` says where
+// in the report it stood: `violation`, `unconnected` or `parity`.
+pub struct Violation
+    tool: Str
+    vtype: Str
+    severity: Str
+    description: Str
+    sheet: Str
+    kind: Str
+    items: [Item]
+
+// A whole report.
+//
+// `source` is the file KiCad checked, `version` the release that wrote the
+// report.
+pub struct Report
+    tool: Str
+    source: Str
+    version: Str
+    violations: [Violation]
+
+// The items of one violation object.
+fn items_of(v: JsonValueH) -> [Item]
+    var out: [Item] = []
+    let items = json.get_list(v, "items") ?? []
+    for it in items
+        let pos = json.get(it, "pos")
+        var x = 0.0
+        var y = 0.0
+        if let Some(p) = pos
+            x = json.get_float(p, "x") ?? 0.0
+            y = json.get_float(p, "y") ?? 0.0
+        list.push(out, Item { description: json.get_str(it, "description") ?? "",
+            x: x,
+            y: y,
+            uuid: json.get_str(it, "uuid") ?? "" })
+    out
+
+// The violation that the JSON object `v` is.
+fn violation_of(tool: Str, v: JsonValueH, sheet: Str, kind: Str) -> Violation
+    Violation { tool: tool,
+        vtype: json.get_str(v, "type") ?? "",
+        severity: json.get_str(v, "severity") ?? "error",
+        description: json.get_str(v, "description") ?? "",
+        sheet: sheet,
+        kind: kind,
+        items: items_of(v) }
+
+// Appends the violations of the array under `key` of `v` to `out`.
+fn collect(tool: Str, v: JsonValueH, key: Str, sheet: Str, kind: Str, var out: [Violation])
+    for x in json.get_list(v, key) ?? []
+        list.push(out, violation_of(tool, x, sheet, kind))
+
+// Reads the report text of `tool` (`erc` or `drc`).  `file` names the
+// report in a fault.
+//
+// ```novo
+// use hgreport
+//
+// fn main() [io]
+//     let text = "{\"source\": \"a.kicad_pcb\", \"kicad_version\": \"10.0.8\", \"violations\": [{\"type\": \"clearance\", \"severity\": \"error\", \"description\": \"too close\", \"items\": []}]}"
+//     match hgreport.parse("drc", text, "drc.json")
+//         Err(e)  => println(e.message())
+//         Ok(r)   => println("${list.len(r.violations)}")   // 1
+// ```
+pub fn parse(tool: Str, text: Str, file: Str) -> Result<Report, HgFault> []
+    let root = match json.parse(text)
+        Some(v) => v
+        None    =>
+            return Err(HgReport(file, "the report is not JSON"))
+    var out: [Violation] = []
+    if tool == "erc"
+        let sheets = match json.get_list(root, "sheets")
+            Some(s) => s
+            None    =>
+                return Err(HgReport(file, "the ERC report has no `sheets`"))
+        for s in sheets
+            collect(tool, s, "violations", json.get_str(s, "path") ?? "/", "violation", var out)
+    else
+        if json.get_list(root, "violations") == None
+            return Err(HgReport(file, "the DRC report has no `violations`"))
+        collect(tool, root, "violations", "", "violation", var out)
+        collect(tool, root, "unconnected_items", "", "unconnected", var out)
+        collect(tool, root, "schematic_parity", "", "parity", var out)
+    Ok(Report { tool: tool,
+        source: json.get_str(root, "source") ?? "",
+        version: json.get_str(root, "kicad_version") ?? "",
+        violations: out })

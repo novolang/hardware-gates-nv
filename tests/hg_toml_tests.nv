@@ -1,0 +1,73 @@
+// hg_toml_tests — the small subset of TOML a policy is written in, and
+// what it refuses.
+
+use std.test
+use hgfault
+use hgtoml
+
+// The entries of `text` as `table.key=value@line` text, or the refusal.
+fn entries(text: Str) -> [Str]
+    match hgtoml.parse(text, "p.toml")
+        Ok(es) => list.map(es, e => "${e.table}.${e.key}=${e.value}@${e.line}")
+        Err(e) => [e.message()]
+
+@test
+fn test_tables_keys_strings_and_booleans_read_with_their_lines()
+    test.assert_eq(entries("a = \"top\"\n[gates]\nwarnings = \"error\"\nflag = true\n\n[severity.drc]\nx = \"y\"\n"),
+        [".a=top@1", "gates.warnings=error@3", "gates.flag=true@4", "severity.drc.x=y@7"])
+
+@test
+fn test_an_array_of_tables_is_numbered_in_file_order_and_an_empty_one_is_counted()
+    let text = "[[accept]]\ntool = \"drc\"\n[[accept]]\n[[other]]\nk = \"v\"\n[[accept]]\ntool = \"erc\"\n"
+    test.assert_eq(entries(text), ["accept#1.=@1",
+        "accept#1.tool=drc@2",
+        "accept#2.=@3",
+        "other#1.=@4",
+        "other#1.k=v@5",
+        "accept#3.=@6",
+        "accept#3.tool=erc@7"])
+    match hgtoml.parse(text, "p.toml")
+        Err(_) => test.assert(false)
+        Ok(es) =>
+            test.assert_eq(hgtoml.table_count(es, "accept"), 3)
+            test.assert_eq(hgtoml.table_count(es, "other"), 1)
+            test.assert_eq(hgtoml.table_count(es, "none"), 0)
+            test.assert_eq(hgtoml.get(es, "accept#3", "tool") ?? "", "erc")
+            test.assert(hgtoml.get(es, "accept#3", "type") == None)
+            test.assert_eq(list.len(hgtoml.entries_of(es, "accept#1")), 2)
+
+@test
+fn test_comments_end_a_line_but_a_hash_inside_a_string_does_not()
+    test.assert_eq(entries("# a comment\n[a] # two\nk = \"v # not a comment\" # one\n"),
+        ["a.k=v # not a comment@3"])
+    test.assert_eq(entries("k = \"quote \\\" then # hash\"\n"), [".k=quote \" then # hash@1"])
+
+@test
+fn test_the_escapes_of_a_string_are_decoded()
+    test.assert_eq(entries("k = \"a\\nb\\tc\\\\d\\\"e\"\n"), [".k=a\nb\tc\\d\"e@1"])
+    test.assert_eq(entries("k = \"\"\n"), [".k=@1"])
+
+@test
+fn test_a_line_that_is_not_a_header_or_an_assignment_is_refused_where_it_stands()
+    test.assert_eq(entries("[a]\nwhat\n"), ["p.toml:2:1: expected `key = value`"])
+    test.assert_eq(entries("[[a]\n"), ["p.toml:1:1: an array of tables is written [[name]]"])
+    test.assert_eq(entries("[[a b]]\n"), ["p.toml:1:1: an array of tables is written [[name]]"])
+    test.assert_eq(entries("[a b]\n"), ["p.toml:1:1: a table header is written [name]"])
+    test.assert_eq(entries("[]\n"), ["p.toml:1:1: a table header is written [name]"])
+    test.assert_eq(entries("a b = \"x\"\n"), ["p.toml:1:1: the key `a b` is not a plain name"])
+
+@test
+fn test_a_value_that_is_not_a_string_or_a_boolean_is_refused_at_its_column()
+    let refused = "p.toml:1:5: the value is neither a double-quoted string nor true or false"
+    test.assert_eq(entries("k = 3\n"), [refused])
+    test.assert_eq(entries("k = \"open\n"), [refused])
+    test.assert_eq(entries("k = \"bad \\q escape\"\n"), [refused])
+    test.assert_eq(entries("k = \"a\" \"b\"\n"), [refused])
+    test.assert_eq(entries("k = [1, 2]\n"), [refused])
+    test.assert_eq(hgfault.code_of(HgPolicy("f", 1, 1, "w")), "policy")
+
+@test
+fn test_a_key_set_twice_in_one_table_is_refused_and_in_two_tables_is_not()
+    test.assert_eq(entries("[a]\nk = \"1\"\nk = \"2\"\n"),
+        ["p.toml:3:1: the key `k` is set twice in the table `a`"])
+    test.assert_eq(entries("[a]\nk = \"1\"\n[b]\nk = \"2\"\n"), ["a.k=1@2", "b.k=2@4"])

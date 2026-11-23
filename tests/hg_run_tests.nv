@@ -1,0 +1,285 @@
+// hg_run_tests — the gates and the exports against a real kicad-cli.
+//
+// Each test copies a fixture project of tests/fixtures into tests/_work
+// (a Flatpak sees the home directory and not /tmp), runs the gates of a
+// revision on the copy, and reads what the run wrote.  The suite skips
+// with a note when kicad-cli is not installed.
+
+use std.test
+use std.fs
+use std.process
+use hgfault
+use hgcli
+use hgjudge
+use hgexport
+use hgrun
+
+// Runs a shell command that must succeed.
+fn sh(cmd: Str) [io]
+    test.assert_eq(hgcli.run(cmd).status, 0)
+
+// The absolute path of the package directory, which is where the tests run.
+fn here() -> Str [io]
+    match process.run("pwd")
+        (out, _) => str.trim(out)
+
+// A copy of the fixture project `name` under tests/_work, as its absolute path.
+fn copy_of(name: Str) -> Str [io, fs]
+    let dest = "${here()}/tests/_work/run_${name}"
+    sh("rm -rf ${dest} && mkdir -p ${dest} && cp -r tests/fixtures/${name}/hardware ${dest}/")
+    dest
+
+// The gate of revision `rev` of the fixture `name`, run for real; `None`
+// when kicad-cli is not installed.
+fn gate_of(name: Str, rev: Str) -> ?Gate [io, fs]
+    match hgcli.locate()
+        Err(_) =>
+            println("skipped: kicad-cli is not installed")
+            None
+        Ok(k)  =>
+            match hgrun.run(copy_of(name), rev, k)
+                Ok(g)  => Some(g)
+                Err(e) =>
+                    test.assert_eq(e.message(), "")
+                    None
+
+// The verdict of `tool` in the gate.
+fn verdict(g: Gate, tool: Str) -> Verdict
+    match list.find(g.verdicts, v => v.tool == tool)
+        Some(v) => v
+        None    => Verdict { tool: "missing ${tool}",
+            source: "",
+            passed: false,
+            errors: [],
+            warnings: [],
+            accepted: [],
+            exclusions: [],
+            excluded: 0,
+            ignored: 0,
+            total: 0 }
+
+@test
+fn test_a_sound_project_passes_every_gate_and_writes_the_revision_directory() [io, fs]
+    match gate_of("ok", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            test.assert(g.passed)
+            test.assert_eq(g.rev, "rev-A")
+            test.assert_eq(list.len(g.verdicts), 2)
+            test.assert_eq(list.len(verdict(g, "erc").errors), 0)
+            test.assert_eq(list.len(verdict(g, "drc").errors), 0)
+            test.assert_eq(list.len(verdict(g, "drc").accepted), 2)
+            test.assert_eq(list.len(g.exports), 6)
+            test.assert(list.all(g.exports, e => e.ok))
+            let dir = g.rev_dir
+            for f in ["erc.json",
+    "drc.json",
+    "bom.csv",
+    "pos.csv",
+    "schematic.pdf",
+    "board.step",
+    "gates.json",
+    "gates.txt",
+    "manifest.json",
+    "gerber/mini-F_Cu.gtl",
+    "gerber/mini-B_Cu.gbl",
+    "gerber/mini-Edge_Cuts.gm1",
+    "gerber/mini.drl",
+    "gerber/mini-job.gbrjob"]
+                test.assert_eq("${f} ${fs.is_file("${dir}/${f}")}", "${f} true")
+            test.assert_eq(hgrun.verify(dir_root(dir), "rev-A"), [])
+
+// The project root of a revision directory `root/hardware/fab/<rev>`.
+fn dir_root(rev_dir: Str) -> Str
+    str.slice(rev_dir, 0, str.len(rev_dir) - str.len("/hardware/fab/rev-A"))
+
+@test
+fn test_the_gerber_set_has_protel_names_for_the_layers_jlcpcb_documents() [io, fs]
+    match gate_of("ok", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            let names = fs.read_dir("${g.rev_dir}/gerber")
+            for ext in ["-F_Cu.gtl",
+    "-B_Cu.gbl",
+    "-F_Paste.gtp",
+    "-B_Paste.gbp",
+    "-F_Silkscreen.gto",
+    "-B_Silkscreen.gbo",
+    "-F_Mask.gts",
+    "-B_Mask.gbs",
+    "-Edge_Cuts.gm1",
+    ".drl"]
+                test.assert_eq("${ext} ${list.any(names, n => str.ends_with(n, ext))}", "${ext} true")
+            test.assert_eq(list.len(names), 12)
+
+@test
+fn test_the_bom_has_one_line_for_each_group_with_every_designator_and_the_part_number() [io, fs]
+    match gate_of("ok", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            let text = fs.read("${g.rev_dir}/bom.csv") ?? ""
+            test.assert(str.starts_with(text, "\"Designator\",\"Comment\",\"Footprint\",\"LCSC\",\"Quantity\",\"DNP\"\n"))
+            test.assert(str.contains(text, "\"R1\",\"10k\",\"Resistor_SMD:R_0603_1608Metric\",\"C25804\",\"1\",\"\""))
+            test.assert_eq(list.len(str.lines(str.trim(text))), 4)
+            let pos = fs.read("${g.rev_dir}/pos.csv") ?? ""
+            test.assert(str.starts_with(pos, "Ref,Val,Package,PosX,PosY,Rot,Side\n"))
+            test.assert(str.contains(pos, "\"R2\",\"1k\",\"R_0603_1608Metric\",118.000000,-108.000000,90.000000,top"))
+            test.assert(str.contains(pos, "\"R3\",\"4.7k\",\"R_0603_1608Metric\",112.000000,-112.000000,0.000000,bottom"))
+
+@test
+fn test_a_schematic_with_open_pins_fails_the_erc_gate_with_each_pin_on_its_line() [io, fs]
+    match gate_of("bad_erc", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            test.assert_eq(g.passed, false)
+            let erc = verdict(g, "erc")
+            test.assert_eq(erc.passed, false)
+            test.assert_eq(list.len(erc.errors), 6)
+            test.assert(str.contains(erc.errors[0].text,
+                "mini.kicad_sch sheet / (100, 96.19) mm: Pin not connected [pin_not_connected]: Symbol R1 Pin 1"))
+            test.assert(verdict(g, "drc").passed)
+            test.assert(hgrun.verify(dir_root(g.rev_dir), "rev-A") == ["the gates of revision rev-A did not pass"])
+            let text = fs.read("${g.rev_dir}/gates.txt") ?? ""
+            test.assert(str.starts_with(text, "revision rev-A: FAIL (kicad-cli "))
+
+@test
+fn test_a_footprint_with_no_symbol_and_a_symbol_with_no_footprint_fail_the_parity_check() [io, fs]
+    match gate_of("parity", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            test.assert_eq(g.passed, false)
+            let drc = verdict(g, "drc")
+            test.assert_eq(drc.passed, false)
+            let missing = list.filter(drc.errors, f => f.vtype == "missing_footprint")
+            test.assert_eq(list.len(missing), 1)
+            test.assert(str.contains(missing[0].text, "Missing footprint R3 (4.7k)"))
+            test.assert(list.any(drc.errors, f => f.vtype == "extra_footprint" and str.contains(f.text, "Footprint R4")))
+
+@test
+fn test_a_policy_that_ignores_a_rule_and_accepts_a_violation_lists_the_acceptance() [io, fs]
+    match gate_of("policy", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            let drc = verdict(g, "drc")
+            test.assert(drc.passed)
+            test.assert_eq(list.len(drc.accepted), 1)
+            test.assert_eq(drc.accepted[0].vtype, "silk_edge_clearance")
+            test.assert_eq(drc.accepted[0].reason, "the reference text of a mounting hole may touch the edge")
+            test.assert_eq(drc.ignored, 13)
+            test.assert_eq(list.len(drc.warnings), 2)
+
+@test
+fn test_an_exclusion_in_the_project_file_is_listed_and_the_gate_passes() [io, fs]
+    let root = copy_of("ok")
+    match hgcli.locate()
+        Err(_) => println("skipped: kicad-cli is not installed")
+        Ok(k)  =>
+            // The silkscreen violation of the fixture, excluded the way KiCad writes it.
+            let pro = "{\n  \"board\": {\"design_settings\": {\"drc_exclusions\": [[\"silk_edge_clearance|103500000|100500000|00000000-0000-4000-8000-000000000255|00000000-0000-4000-8000-000000000289\", \"mounting hole text\"]]}},\n  \"meta\": {\"filename\": \"mini.kicad_pro\", \"version\": 3}\n}\n"
+            fs.write("${root}/hardware/mini.kicad_pro", pro)
+            match hgrun.run(root, "rev-A", k)
+                Err(e) => test.assert_eq(e.message(), "")
+                Ok(g)  =>
+                    let drc = verdict(g, "drc")
+                    test.assert(drc.passed)
+                    test.assert_eq(drc.excluded, 1)
+                    test.assert_eq(drc.exclusions[0].reason, "mounting hole text")
+                    test.assert_eq(drc.total, 16)
+
+@test
+fn test_a_change_to_the_board_after_the_run_is_found_by_verify() [io, fs]
+    match gate_of("ok", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            let root = dir_root(g.rev_dir)
+            test.assert_eq(hgrun.verify(root, "rev-A"), [])
+            let board = "${root}/hardware/mini.kicad_pcb"
+            fs.write(board, (fs.read(board) ?? "") + "\n")
+            test.assert_eq(hgrun.verify(root, "rev-A"),
+                ["design file mini.kicad_pcb changed since the outputs were made"])
+            test.assert_eq(hgrun.verify(root, "rev-Z"), ["${root}/hardware/fab/rev-Z/gates.json is missing: the gates have not run",
+                "${root}/hardware/fab/rev-Z/manifest.json is missing"])
+
+@test
+fn test_two_runs_of_the_same_design_write_the_same_gates_and_the_same_exports() [io, fs]
+    match gate_of("ok", "rev-A")
+        None    => test.assert(true)
+        Some(g) =>
+            let first = fs.read("${g.rev_dir}/gates.json") ?? ""
+            let bom = fs.read("${g.rev_dir}/bom.csv") ?? ""
+            test.assert(str.len(first) > 100)
+            match hgcli.locate()
+                Err(_) => test.assert(false)
+                Ok(k)  =>
+                    match hgrun.run(dir_root(g.rev_dir), "rev-A", k)
+                        Err(_) => test.assert(false)
+                        Ok(h)  =>
+                            test.assert_eq(fs.read("${h.rev_dir}/gates.json") ?? "", first)
+                            test.assert_eq(fs.read("${h.rev_dir}/bom.csv") ?? "", bom)
+                            // A Gerber file holds its creation date, so it is not compared.
+
+@test
+fn test_a_project_with_no_board_and_no_schematic_is_refused_and_a_bad_policy_is_named() [io, fs]
+    match hgcli.locate()
+        Err(_) => println("skipped: kicad-cli is not installed")
+        Ok(k)  =>
+            let empty = "${here()}/tests/_work/run_empty"
+            sh("rm -rf ${empty} && mkdir -p ${empty}/hardware")
+            match hgrun.run(empty, "rev-A", k)
+                Ok(_)  => test.assert(false)
+                Err(e) => test.assert_eq(e.message(),
+                    "${empty}/hardware: no schematic and no board: name them under [project] in gates.toml")
+            let root = copy_of("ok")
+            fs.write("${root}/hardware/gates.toml", "[gates]\nwarnings = \"loud\"\n")
+            match hgrun.run(root, "rev-A", k)
+                Ok(_)  => test.assert(false)
+                Err(e) => test.assert_eq(hgfault.code_of(e), "policy")
+
+@test
+fn test_a_project_with_only_a_board_skips_the_electrical_rules_and_the_bill_of_materials() [io, fs]
+    match hgcli.locate()
+        Err(_) => println("skipped: kicad-cli is not installed")
+        Ok(k)  =>
+            let root = copy_of("ok")
+            fs.delete("${root}/hardware/mini.kicad_sch")
+            fs.write("${root}/hardware/gates.toml", "[severity.drc]\nlib_footprint_issues = \"ignore\"\n")
+            match hgrun.run(root, "rev-A", k)
+                Err(e) => test.assert_eq(e.message(), "")
+                Ok(g)  =>
+                    test.assert_eq(list.len(g.verdicts), 1)
+                    test.assert_eq(g.verdicts[0].tool, "drc")
+                    test.assert_eq(list.len(g.exports), 4)
+                    test.assert(list.all(g.exports, e => e.name != "bom"))
+
+@test
+fn test_an_export_into_a_directory_that_cannot_be_written_fails_its_gate() [io, fs]
+    match hgcli.locate()
+        Err(_) => println("skipped: kicad-cli is not installed")
+        Ok(k)  =>
+            let root = copy_of("ok")
+            let board = "${root}/hardware/mini.kicad_pcb"
+            let rev = "${root}/locked"
+            sh("mkdir -p ${rev} && chmod 555 ${rev}")
+            let e = hgexport.positions(k, board, rev, 0)
+            test.assert_eq(e.ok, false)
+            test.assert(str.contains(e.detail, "exit status") or str.contains(e.detail, "missing or empty"))
+            sh("chmod 755 ${rev}")
+
+@test
+fn test_the_layers_of_a_gerber_set_follow_the_copper_the_board_declares()
+    test.assert_eq(hgexport.copper_layers("(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))"), ["F.Cu", "B.Cu"])
+    test.assert_eq(hgexport.copper_layers("(layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" power) (8 \"In3.Cu\" mixed) (10 \"In4.Cu\" jumper) (2 \"B.Cu\" signal))"),
+        ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"])
+    test.assert_eq(hgexport.gerber_layers(["F.Cu", "B.Cu"]),
+        "F.Cu,B.Cu,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts")
+
+@test
+fn test_a_release_that_lacks_a_flag_cannot_run_the_export_and_says_which_flag() [io, fs]
+    let k = Kicad { cmd: "echo", version: "8.0.0", major: 8 }
+    let e = hgexport.positions(k, "b.kicad_pcb", "tests/_work/nowhere", 0)
+    test.assert_eq(e.ok, false)
+    test.assert_eq(e.detail, "kicad-cli 8.0.0 does not list --side, --format, --units")
+    test.assert_eq(hgexport.gerbers(k, "b", "r", 0).detail,
+        "kicad-cli 8.0.0 does not list --layers, --subtract-soldermask")
+    test.assert(str.starts_with(hgexport.drill(k, "b", "r", 0).detail, "kicad-cli 8.0.0 does not list --format"))
+    test.assert(str.starts_with(hgexport.bom(k, "s", "LCSC", "r", 0).detail, "kicad-cli 8.0.0 does not list --fields"))

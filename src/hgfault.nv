@@ -1,0 +1,61 @@
+// hgfault — why a gate could not give an answer.
+//
+// A gate that finds violations has an answer: it fails.  A fault is the
+// other case, where the question could not be asked: the policy file does
+// not read, `kicad-cli` is missing or too old, a report is not the JSON
+// the reader expects, or a file the project names is not there.
+
+// Why a gate could not run.
+//
+// ```novo
+// use hgfault
+//
+// fn main() [io]
+//     println(hgfault.code_of(HgNoKicad))   // no-kicad
+// ```
+pub enum HgFault
+    // The policy file does not read, or says something that cannot be
+    // applied.  `line` is 0 when the fault has no position.
+    HgPolicy(file: Str, line: Int, col: Int, what: Str)
+    // A report of kicad-cli is not the JSON of the format this package
+    // reads.
+    HgReport(file: Str, what: Str)
+    // A command exited with a status other than 0.
+    HgTool(cmd: Str, status: Int, output: Str)
+    // `kicad-cli version` named a release this package does not run.
+    HgVersion(found: Str)
+    // No `kicad-cli` is installed, on the path or as the Flatpak.
+    HgNoKicad
+    // A file the project names is missing or empty.
+    HgFile(path: Str, what: Str)
+
+impl Error for HgFault
+    // The one-line report.
+    fn message(self) -> Str
+        match self
+            HgPolicy(f, l, c, w) => if l == 0
+                "${f}: ${w}"
+            else
+                "${f}:${l}:${c}: ${w}"
+            HgReport(f, w)       => "${f}: ${w}"
+            HgTool(c, s, o)      => "`${c}` exited with status ${s}: ${o}"
+            HgVersion(v)         => "kicad-cli ${v} is not a version this package runs: it runs 8, 9 and 10"
+            HgNoKicad            => "kicad-cli is not installed, neither on the path nor as the Flatpak org.kicad.KiCad"
+            HgFile(p, w)         => "${p}: ${w}"
+
+// A short stable name for the kind of fault.
+//
+// ```novo
+// use hgfault
+//
+// fn main() [io]
+//     println(hgfault.code_of(HgVersion("7.0.1")))   // version
+// ```
+pub fn code_of(f: HgFault) -> Str []
+    match f
+        HgPolicy(_, _, _, _) => "policy"
+        HgReport(_, _)       => "report"
+        HgTool(_, _, _)      => "tool"
+        HgVersion(_)         => "version"
+        HgNoKicad            => "no-kicad"
+        HgFile(_, _)         => "file"

@@ -1,0 +1,143 @@
+// hg_policy_tests — the policy file: what it reads, what it refuses, and
+// the levels and acceptances it gives a violation.
+
+use std.test
+use hgfault
+use hgreport
+use hgpolicy
+
+// A violation of `tool` and `vtype` with `severity`, `kind` and one item.
+fn viol(tool: Str, vtype: Str, severity: Str, kind: Str, item: Str) -> Violation
+    Violation { tool: tool,
+        vtype: vtype,
+        severity: severity,
+        description: "d of ${vtype}",
+        sheet: "",
+        kind: kind,
+        items: [Item { description: item, x: 1.0, y: 2.0, uuid: "u" }] }
+
+// The policy of `text`, or the default after a failed assertion.
+fn policy(text: Str) -> Policy
+    match hgpolicy.parse(text, "gates.toml")
+        Ok(p)  => p
+        Err(e) =>
+            test.assert_eq(e.message(), "")
+            hgpolicy.defaults()
+
+// The message of the refusal of `text`, or `ok`.
+fn refusal(text: Str) -> Str
+    match hgpolicy.parse(text, "gates.toml")
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_no_file_means_kicads_severities_and_the_lcsc_field()
+    let p = hgpolicy.defaults()
+    test.assert_eq(p.warnings, "warning")
+    test.assert_eq(p.parity, "error")
+    test.assert_eq(p.part_field, "LCSC")
+    test.assert_eq(p.schematic, "")
+    test.assert_eq(list.len(p.levels), 0)
+    test.assert_eq(list.len(p.accepts), 0)
+    let empty = policy("")
+    test.assert_eq(empty.warnings, "warning")
+    test.assert_eq(empty.part_field, "LCSC")
+
+@test
+fn test_a_whole_policy_reads_with_its_levels_and_acceptances()
+    let p = policy("[project]\nschematic = \"a.kicad_sch\"\nboard = \"a.kicad_pcb\"\n\n[gates]\nwarnings = \"error\"\nparity = \"warning\"\n\n[severity.erc]\nlib_symbol_issues = \"ignore\"\n\n[severity.drc]\nsilk_overlap = \"ignore\"\nclearance = \"warning\"\n\n[bom]\npart_field = \"JLCPCB Part #\"\n\n[[accept]]\ntool = \"drc\"\ntype = \"copper_edge_clearance\"\nitem = \"J2\"\nreason = \"the pads reach the edge on purpose\"\n\n[[accept]]\ntool = \"erc\"\ntype = \"pin_not_driven\"\nreason = \"the regulator drives it\"\n")
+    test.assert_eq(p.schematic, "a.kicad_sch")
+    test.assert_eq(p.board, "a.kicad_pcb")
+    test.assert_eq(p.warnings, "error")
+    test.assert_eq(p.parity, "warning")
+    test.assert_eq(p.part_field, "JLCPCB Part #")
+    test.assert_eq(list.len(p.levels), 3)
+    test.assert_eq(p.levels[0].tool, "erc")
+    test.assert_eq(p.levels[2].vtype, "clearance")
+    test.assert_eq(list.len(p.accepts), 2)
+    test.assert_eq(p.accepts[0].item, "J2")
+    test.assert_eq(p.accepts[1].item, "")
+
+@test
+fn test_a_file_that_is_not_toml_is_refused_with_its_position()
+    test.assert_eq(refusal("[gates\nwarnings = 1"), "gates.toml:1:1: a table header is written [name]")
+    match hgpolicy.parse("!!!", "gates.toml")
+        Ok(_)  => test.assert(false)
+        Err(e) =>
+            test.assert_eq(hgfault.code_of(e), "policy")
+
+@test
+fn test_a_level_that_is_not_error_warning_or_ignore_is_refused_where_it_is_written()
+    test.assert_eq(refusal("[gates]\nwarnings = \"loud\"\n"),
+        "gates.toml: [gates] warnings is \"loud\", which is not error, warning or ignore")
+    test.assert_eq(refusal("[gates]\nparity = \"loud\"\n"),
+        "gates.toml: [gates] parity is \"loud\", which is not error, warning or ignore")
+    test.assert_eq(refusal("[severity.drc]\nclearance = \"fatal\"\n"),
+        "gates.toml:2:1: [severity.drc] clearance is \"fatal\", which is not error, warning or ignore")
+    test.assert_eq(refusal("[severity.erc]\nclearance = 3\n"),
+        "gates.toml:2:13: the value is neither a double-quoted string nor true or false")
+    test.assert_eq(refusal("[severity.erc]\nclearance = true\n"),
+        "gates.toml:2:1: [severity.erc] clearance is \"true\", which is not error, warning or ignore")
+
+@test
+fn test_an_acceptance_must_name_its_tool_and_rule_and_say_why()
+    test.assert_eq(refusal("[[accept]]\ntool = \"cam\"\ntype = \"x\"\nreason = \"y\"\n"),
+        "gates.toml: accept #1 has the tool \"cam\", which is not erc or drc")
+    test.assert_eq(refusal("[[accept]]\ntool = \"drc\"\nreason = \"y\"\n"),
+        "gates.toml: accept #1 names no violation type")
+    test.assert_eq(refusal("[[accept]]\ntool = \"drc\"\ntype = \"x\"\n"),
+        "gates.toml: accept #1 (drc x) gives no reason: an accepted violation says why")
+    test.assert_eq(refusal("[[accept]]\n"), "gates.toml: accept #1 has the tool \"\", which is not erc or drc")
+    test.assert_eq(refusal("[[accept]]\ntool = \"drc\"\ntype = \"x\"\nreason = \"  \"\n"),
+        "gates.toml: accept #1 (drc x) gives no reason: an accepted violation says why")
+    test.assert_eq(refusal("[[accept]]\ntool = \"drc\"\ntype = \"x\"\nreason = \"fine\"\n\n[[accept]]\ntool = \"erc\"\n"),
+        "gates.toml: accept #2 names no violation type")
+
+@test
+fn test_a_named_rule_takes_its_level_and_a_warning_takes_the_warnings_level()
+    let p = policy("[gates]\nwarnings = \"error\"\n\n[severity.drc]\nsilk_overlap = \"ignore\"\nclearance = \"warning\"\n")
+    test.assert_eq(hgpolicy.level_of(p, "drc", "silk_overlap", "warning"), "ignore")
+    test.assert_eq(hgpolicy.level_of(p, "drc", "clearance", "error"), "warning")
+    test.assert_eq(hgpolicy.level_of(p, "drc", "other", "warning"), "error")
+    test.assert_eq(hgpolicy.level_of(p, "drc", "other", "error"), "error")
+    test.assert_eq(hgpolicy.level_of(p, "erc", "silk_overlap", "warning"), "error")
+    test.assert_eq(hgpolicy.level_of(hgpolicy.defaults(), "drc", "x", "warning"), "warning")
+
+@test
+fn test_a_parity_warning_takes_the_parity_level_and_an_error_stays_an_error()
+    let w = viol("drc", "missing_footprint", "warning", "parity", "")
+    let e = viol("drc", "missing_footprint", "error", "parity", "")
+    let plain = viol("drc", "missing_footprint", "warning", "violation", "")
+    test.assert_eq(hgpolicy.level_for(hgpolicy.defaults(), w), "error")
+    test.assert_eq(hgpolicy.level_for(hgpolicy.defaults(), plain), "warning")
+    let lax = policy("[gates]\nparity = \"ignore\"\n")
+    test.assert_eq(hgpolicy.level_for(lax, w), "ignore")
+    test.assert_eq(hgpolicy.level_for(lax, e), "error")
+    let named = policy("[gates]\nparity = \"error\"\n[severity.drc]\nmissing_footprint = \"warning\"\n")
+    test.assert_eq(hgpolicy.level_for(named, w), "warning")
+
+@test
+fn test_an_acceptance_covers_its_rule_and_its_item_text_in_the_description_or_an_item()
+    let p = policy("[[accept]]\ntool = \"drc\"\ntype = \"copper_edge_clearance\"\nitem = \"J2\"\nreason = \"on purpose\"\n\n[[accept]]\ntool = \"drc\"\ntype = \"silk_overlap\"\nreason = \"all of them\"\n")
+    let hit = viol("drc", "copper_edge_clearance", "error", "violation", "PTH pad 1 of J2")
+    let miss_item = viol("drc", "copper_edge_clearance", "error", "violation", "PTH pad 1 of J3")
+    let miss_tool = viol("erc", "copper_edge_clearance", "error", "violation", "J2")
+    let any = viol("drc", "silk_overlap", "warning", "violation", "whatever")
+    test.assert_eq((hgpolicy.accepted(p, hit) ?? Accept { tool: "", vtype: "", item: "", reason: "none" }).reason,
+        "on purpose")
+    test.assert(hgpolicy.accepted(p, miss_item) == None)
+    test.assert(hgpolicy.accepted(p, miss_tool) == None)
+    test.assert_eq((hgpolicy.accepted(p, any) ?? Accept { tool: "", vtype: "", item: "", reason: "none" }).reason,
+        "all of them")
+    let by_description = Violation { tool: "drc",
+        vtype: "copper_edge_clearance",
+        severity: "error",
+        description: "J2 is too close",
+        sheet: "",
+        kind: "violation",
+        items: [] }
+    test.assert(hgpolicy.accepted(p, by_description) != None)
+
+@test
+fn test_an_accept_key_that_is_not_a_table_header_holds_no_acceptance()
+    test.assert_eq(list.len(policy("accept = \"x\"\n").accepts), 0)

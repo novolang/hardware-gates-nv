@@ -1,0 +1,169 @@
+// hg_fake_tests — the gates against a stand-in for kicad-cli that
+// misbehaves on request (tests/fake_kicad.sh), so that every refusal of
+// an export and of a rule check is reached without a KiCad install.
+
+use std.test
+use std.fs
+use hgfault
+use hgcli
+use hgexport
+use hgrun
+
+// A stand-in release 10 that behaves as `mode` says.
+fn fake(mode: Str) -> Kicad
+    Kicad { cmd: "FAKE_MODE=${mode} bash tests/fake_kicad.sh", version: "10.0.0", major: 10 }
+
+// The directory `name` under tests/_work, empty and absolute.
+fn fresh(name: Str) -> Str [io, fs]
+    let here = str.trim(hgcli.run("pwd").output)
+    let dir = "${here}/tests/_work/${name}"
+    test.assert_eq(hgcli.run("rm -rf ${dir} && mkdir -p ${dir}").status, 0)
+    dir
+
+// The same time far in the future, which no file written now reaches.
+fn future() -> Int
+    4102444800
+
+@test
+fn test_an_export_whose_command_exits_with_a_status_fails_with_its_output() [io, fs]
+    let dir = fresh("fk1")
+    let e = hgexport.positions(fake("fail"), "b.kicad_pcb", dir, 0)
+    test.assert_eq(e.ok, false)
+    test.assert_eq(e.detail, "exit status 2: boom")
+
+@test
+fn test_an_export_that_writes_nothing_an_empty_file_or_an_old_one_fails_each_its_own_way() [io, fs]
+    let dir = fresh("fk2")
+    test.assert_eq(hgexport.positions(fake("none"), "b", dir, 0).detail, "pos.csv is missing or empty")
+    test.assert_eq(hgexport.positions(fake("empty"), "b", dir, 0).detail, "pos.csv is missing or empty")
+    test.assert_eq(hgexport.positions(fake("old"), "b", dir, 1000000000).detail,
+        "pos.csv is older than the file it was made from")
+    let ok = hgexport.positions(fake("ok"), "b", dir, 0)
+    test.assert(ok.ok)
+    test.assert_eq(ok.files, ["pos.csv"])
+    test.assert_eq(ok.detail, "1 file(s)")
+
+@test
+fn test_a_gerber_export_that_wrote_no_file_is_named_so() [io, fs]
+    let dir = fresh("fk3")
+    fs.write("${dir}/b.kicad_pcb", "(kicad_pcb (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)))")
+    let e = hgexport.gerbers(fake("none"), "${dir}/b.kicad_pcb", "${dir}/rev", 0)
+    test.assert_eq(e.ok, false)
+    test.assert_eq(e.detail, "the command wrote no file")
+    let g = hgexport.gerbers(fake("ok"), "${dir}/b.kicad_pcb", "${dir}/rev2", 0)
+    test.assert(g.ok)
+    test.assert_eq(g.files, ["gerber/fake.gtl"])
+    let d = hgexport.drill(fake("ok"), "${dir}/b.kicad_pcb", "${dir}/rev2", 0)
+    test.assert_eq(d.ok, false)
+
+@test
+fn test_a_step_export_names_the_models_that_were_not_found() [io, fs]
+    let dir = fresh("fk4")
+    let e = hgexport.step(fake("models"), "b.kicad_pcb", dir, 0)
+    test.assert(e.ok)
+    test.assert_eq(e.detail, "1 file(s); 3 model(s) not found and left out")
+    let plain = hgexport.step(fake("ok"), "b.kicad_pcb", dir, 0)
+    test.assert_eq(plain.detail, "1 file(s)")
+
+@test
+fn test_the_bom_the_pdf_and_the_drill_run_with_the_flags_the_release_lists() [io, fs]
+    let dir = fresh("fk5")
+    test.assert(hgexport.bom(fake("ok"), "s.kicad_sch", "LCSC", dir, 0).ok)
+    test.assert(hgexport.schematic_pdf(fake("ok"), "s.kicad_sch", dir, 0).ok)
+    fs.write("${dir}/b.kicad_pcb", "(kicad_pcb)")
+    test.assert_eq(hgexport.drill(fake("ok"), "${dir}/b.kicad_pcb", dir, 0).detail, "the command wrote no file")
+
+// A project of one empty schematic and one empty board.
+fn project(name: Str) -> Str [io, fs]
+    let root = fresh(name)
+    fs.mkdir_all("${root}/hardware")
+    fs.write("${root}/hardware/p.kicad_sch", "(kicad_sch)")
+    fs.write("${root}/hardware/p.kicad_pcb", "(kicad_pcb (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)))")
+    root
+
+@test
+fn test_a_rule_check_whose_command_fails_is_a_fault_with_the_command_and_its_output() [io, fs]
+    match hgrun.run(project("fk6"), "rev-A", fake("fail"))
+        Ok(_)  => test.assert(false)
+        Err(e) =>
+            test.assert_eq(hgfault.code_of(e), "tool")
+            test.assert(str.contains(e.message(), "exited with status 2: boom"))
+            test.assert(str.contains(e.message(), "sch erc --format json --severity-all"))
+
+@test
+fn test_a_rule_check_that_writes_no_report_or_one_that_is_not_json_is_a_fault() [io, fs]
+    match hgrun.run(project("fk7"), "rev-A", fake("none"))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(str.ends_with(e.message(), "erc.json: the command wrote no report"))
+    match hgrun.run(project("fk8"), "rev-A", fake("notjson"))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(str.ends_with(e.message(), "erc.json: the report is not JSON"))
+
+@test
+fn test_a_revision_of_clean_reports_and_working_exports_passes_and_is_verified() [io, fs]
+    let root = project("fk9")
+    match hgrun.run(root, "rev-A", fake("report"))
+        Err(e) => test.assert_eq(e.message(), "")
+        Ok(g)  =>
+            test.assert(list.all(g.verdicts, v => v.passed))
+            test.assert_eq(list.len(g.verdicts), 2)
+            test.assert_eq(hgrun.lines(g)[0], "revision rev-A: FAIL (kicad-cli 10.0.0)")
+            test.assert_eq(g.passed, false)
+            test.assert_eq(list.len(list.filter(g.exports, e => not e.ok)), 1)
+
+@test
+fn test_the_policy_file_may_name_the_schematic_and_the_board() [io, fs]
+    let root = project("fk10")
+    fs.write("${root}/hardware/gates.toml",
+        "[project]\nschematic = \"p.kicad_sch\"\nboard = \"p.kicad_pcb\"\n")
+    fs.write("${root}/hardware/other.kicad_sch", "(kicad_sch)")
+    match hgrun.run(root, "rev-A", fake("report"))
+        Err(e) => test.assert_eq(e.message(), "")
+        Ok(g)  => test.assert_eq(list.len(g.verdicts), 2)
+
+@test
+fn test_a_gates_file_that_is_not_json_is_reported_by_verify() [io, fs]
+    let root = fresh("fk11")
+    fs.mkdir_all("${root}/hardware/fab/rev-A")
+    fs.write("${root}/hardware/fab/rev-A/gates.json", "nope")
+    let problems = hgrun.verify(root, "rev-A")
+    test.assert_eq(problems[0], "gates.json is not JSON")
+    test.assert_eq(list.len(problems), 2)
+    fs.write("${root}/hardware/fab/rev-A/gates.json", "{\"passed\": true}")
+    test.assert_eq(hgrun.verify(root, "rev-A"), ["${root}/hardware/fab/rev-A/manifest.json is missing"])
+
+@test
+fn test_the_command_finder_names_the_release_it_refused_or_the_absence_of_any() [io]
+    match hgcli.locate_among(["false"])
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(hgfault.code_of(e), "no-kicad")
+    match hgcli.locate_among(["echo 7.0.1"])
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(e.message(),
+            "kicad-cli 7.0.1 version is not a version this package runs: it runs 8, 9 and 10")
+    match hgcli.locate_among(["false", "echo 9.0.2"])
+        Ok(k)  =>
+            test.assert_eq(k.major, 9)
+            test.assert_eq(k.cmd, "echo 9.0.2")
+        Err(_) => test.assert(false)
+
+@test
+fn test_every_fault_has_a_message_and_a_code()
+    let faults = [HgPolicy("p.toml", 3, 4, "bad"),
+        HgPolicy("p.toml", 0, 0, "worse"),
+        HgReport("r.json", "not json"),
+        HgTool("kicad-cli x", 2, "boom"),
+        HgVersion("7.0.0"),
+        HgNoKicad,
+        HgFile("a/b", "gone")]
+    let messages = ["p.toml:3:4: bad",
+        "p.toml: worse",
+        "r.json: not json",
+        "`kicad-cli x` exited with status 2: boom",
+        "kicad-cli 7.0.0 is not a version this package runs: it runs 8, 9 and 10",
+        "kicad-cli is not installed, neither on the path nor as the Flatpak org.kicad.KiCad",
+        "a/b: gone"]
+    let codes = ["policy", "policy", "report", "tool", "version", "no-kicad", "file"]
+    for i in 0..7
+        test.assert_eq(faults[i].message(), messages[i])
+        test.assert_eq(hgfault.code_of(faults[i]), codes[i])

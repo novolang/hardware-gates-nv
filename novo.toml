@@ -1,0 +1,31 @@
+[package]
+name        = "hardware-gates-nv"
+version     = "0.1.0"
+description = "Gates for a KiCad project: runs the electrical and the design rule checks of kicad-cli, reads their JSON reports, and answers pass or the violations with their sheet or board position under a severity policy the project keeps in a TOML file.  Runs the exports a revision needs (Gerbers and drill files, positions, bill of materials, schematic PDF, STEP) with the flags KiCad 8 to 10 accept, and writes a manifest of what was produced with hashes, so that a later run can tell whether the outputs belong to the checked-in design."
+license     = "Apache-2.0"
+
+# `experimental` because no program outside this repository has used the
+# package yet.
+stability   = "experimental"
+
+# `host`: the gates start kicad-cli, read the project's files and write
+# the revision directory.  The parts that need none of that, the report
+# reader, the policy and the judgement, are plain functions of text.
+layer       = "host"
+
+category    = "tooling"
+
+tags        = ["kicad", "erc", "drc", "gerber", "fabrication", "gates", "bill-of-materials", "hardware"]
+repository  = "https://github.com/novolang/hardware-gates-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.26.1"
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "Gates and exports of a KiCad project for a fabrication revision"
+
+[dependencies]
+# None.  The policy is read by `hgtoml`, which takes the few forms of TOML a
+# policy uses.

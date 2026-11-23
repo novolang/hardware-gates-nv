@@ -1,0 +1,87 @@
+// hgmanifest — what a revision directory holds and what it was made from.
+//
+// The manifest `manifest.json` lists the design files the exports were
+// made from and every file the exports wrote, each with its SHA-256, and
+// the release of KiCad.  It holds no date, so two runs over the same
+// design and the same KiCad write the same file where the outputs are the
+// same.  `verify` reads a manifest and says what changed since: a design
+// file whose hash differs means the outputs are not those of the design
+// now checked in, and an output whose hash differs or that is gone means
+// the revision directory was edited.
+
+use std.fs
+use std.json
+use std.crypto
+
+// The name of the manifest in a revision directory.
+pub const FILE = "manifest.json"
+
+// The SHA-256 of the file at `path`, or the empty string when it cannot
+// be read.
+fn hash_of(path: Str) -> Str [fs]
+    crypto.sha256_file(path) ?? ""
+
+// One entry of a list in the manifest: a path relative to `base` and the
+// hash of the file there.
+fn entry(base: Str, rel: Str) -> JsonValueH [fs]
+    json.object([("path", json.string(rel)),
+        ("sha256", json.string(hash_of("${base}/${rel}"))),
+        ("bytes", json.int(fs.size("${base}/${rel}") ?? 0))])
+
+// The text of a manifest.
+//
+// `inputs` are paths relative to `design_dir` and `outputs` paths
+// relative to `rev_dir`.  Both lists are sorted by the writer.
+pub fn build(kicad_version: Str, design_dir: Str, inputs: [Str], rev_dir: Str,
+             outputs: [Str]) -> Str [fs]
+    let ins = list.map(list.sort(list.clone(inputs)), p => entry(design_dir, p))
+    let outs = list.map(list.sort(list.clone(outputs)), p => entry(rev_dir, p))
+    json.pretty(json.object([("tool", json.string("hardware-gates-nv 0.1.0")),
+        ("kicad", json.string(kicad_version)),
+        ("inputs", json.array(ins)),
+        ("outputs", json.array(outs))])) + "\n"
+
+// The `(path, sha256)` pairs of the list `key` of a manifest, as two
+// lists, or an empty answer when the list is missing.
+fn pairs_of(doc: JsonValueH, key: Str) -> [[Str]]
+    var out: [[Str]] = []
+    for e in json.get_list(doc, key) ?? []
+        list.push(out, [json.get_str(e, "path") ?? "", json.get_str(e, "sha256") ?? ""])
+    out
+
+// What changed since the manifest `text` was written.
+//
+// Every line of the answer is one problem: a design file that changed or
+// is gone, or an output that changed or is gone.  An empty answer says
+// the outputs are those of the design as it stands.
+pub fn verify(text: Str, design_dir: Str, rev_dir: Str) -> [Str] [fs]
+    var out: [Str] = []
+    match json.parse(text)
+        None      => list.push(out, "the manifest is not JSON")
+        Some(doc) =>
+            for p in pairs_of(doc, "inputs")
+                let now = hash_of("${design_dir}/${p[0]}")
+                if now == ""
+                    list.push(out, "design file ${p[0]} is gone")
+                elif now != p[1]
+                    list.push(out, "design file ${p[0]} changed since the outputs were made")
+            for p in pairs_of(doc, "outputs")
+                let now = hash_of("${rev_dir}/${p[0]}")
+                if now == ""
+                    list.push(out, "output ${p[0]} is gone")
+                elif now != p[1]
+                    list.push(out, "output ${p[0]} changed after it was made")
+    out
+
+// Every file of the revision directory the exports wrote: those in
+// `rev_dir` and in `rev_dir/gerber`, apart from the reports of the gates
+// and the manifest, as paths relative to `rev_dir`.
+pub fn outputs_of(rev_dir: Str) -> [Str] [fs]
+    var out: [Str] = []
+    for n in fs.read_dir(rev_dir)
+        if fs.is_file("${rev_dir}/${n}") and n != FILE and n != "gates.json" and n != "gates.txt" and n != "erc.json" and n != "drc.json"
+            list.push(out, n)
+    if fs.is_dir("${rev_dir}/gerber")
+        for n in fs.read_dir("${rev_dir}/gerber")
+            list.push(out, "gerber/${n}")
+    list.sort(list.clone(out))

@@ -1,0 +1,59 @@
+// hg_cli_tests — finding and running kicad-cli.  The tests that need the
+// installed command skip with a note when it is not there.
+
+use std.test
+use hgfault
+use hgcli
+
+@test
+fn test_a_word_is_quoted_for_the_shell_with_single_quotes()
+    test.assert_eq(hgcli.quote("a b"), "'a b'")
+    test.assert_eq(hgcli.quote("it's"), "'it'\\''s'")
+    test.assert_eq(hgcli.quote(""), "''")
+
+@test
+fn test_the_major_release_is_the_number_before_the_first_dot()
+    test.assert_eq(hgcli.major_of("10.0.8") ?? -1, 10)
+    test.assert_eq(hgcli.major_of(" 9.0.1\n") ?? -1, 9)
+    test.assert_eq(hgcli.major_of("8") ?? -1, 8)
+    test.assert(hgcli.major_of("x.1") == None)
+    test.assert(hgcli.major_of("") == None)
+
+@test
+fn test_releases_8_to_10_are_accepted_and_others_refused_by_name()
+    for v in ["8.0.9", "9.0.2", "10.0.8\n"]
+        match hgcli.release_of(v)
+            Ok(k)  => test.assert_eq(k.version, str.trim(v))
+            Err(_) => test.assert(false)
+    for v in ["7.0.11", "11.0.0", "banana", ""]
+        match hgcli.release_of(v)
+            Ok(_)  => test.assert(false)
+            Err(e) =>
+                test.assert_eq(hgfault.code_of(e), "version")
+    match hgcli.release_of("7.0.11")
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(e.message(), "kicad-cli 7.0.11 is not a version this package runs: it runs 8, 9 and 10")
+
+@test
+fn test_a_command_answers_its_status_and_everything_it_printed() [io]
+    let ok = hgcli.run("echo out; echo err 1>&2")
+    test.assert_eq(ok.status, 0)
+    test.assert_eq(ok.output, "out\nerr\n")
+    let bad = hgcli.run("echo no; exit 3")
+    test.assert_eq(bad.status, 3)
+    test.assert_eq(bad.output, "no\n")
+
+@test
+fn test_kicad_cli_is_found_with_its_release_or_its_absence_is_named() [io]
+    match hgcli.locate()
+        Err(e) =>
+            test.assert_eq(hgfault.code_of(e), "no-kicad")
+            println("skipped: kicad-cli is not installed")
+        Ok(k)  =>
+            test.assert(k.major >= 8 and k.major <= 10)
+            test.assert(str.starts_with(k.version, "${k.major}."))
+            let help = hgcli.help_of(k, "pcb export pos")
+            test.assert(str.contains(help, "--side"))
+            test.assert_eq(list.len(hgcli.missing_flags(k, "pcb export pos", ["--side", "--format"])), 0)
+            test.assert_eq(hgcli.missing_flags(k, "pcb export pos", ["--side", "--no-such-flag"]),
+                ["--no-such-flag"])

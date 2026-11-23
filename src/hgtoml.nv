@@ -1,0 +1,155 @@
+// hgtoml — the small part of TOML a gates policy is written in.
+//
+// A policy has tables (`[gates]`, `[severity.drc]`), arrays of tables
+// (`[[accept]]`) and keys whose values are strings or booleans.  This
+// reader takes exactly that and refuses everything else with the line and
+// the column, so a policy that uses more of TOML is told so and not
+// misread.  A value is a double-quoted string with the escapes `\"`, `\\`,
+// `\n` and `\t`, or `true` or `false`; a `#` outside a string begins a
+// comment.  The tables of an array of tables are named `accept#1`,
+// `accept#2` and so on, in file order.
+
+use hgfault
+
+// One `key = value` line: the table it is under, the key, the value as
+// text (the content of a string, or `true` or `false`) and its line.  An
+// array-of-tables header `[[name]]` is an entry with an empty key, so a
+// table with no keys is still counted.
+pub struct Entry
+    table: Str
+    key: Str
+    value: Str
+    line: Int
+
+// The text of `line` without its comment, which begins at the first `#`
+// that is not inside a string.
+fn without_comment(line: Str) -> Str
+    var in_string = false
+    var cut = str.len(line)
+    for i in 0..str.len(line)
+        let b = str.byte_at_or(line, i, 0)
+        if b == '"' and (i == 0 or str.byte_at_or(line, i - 1, 0) != '\\')
+            in_string = not in_string
+        if b == '#' and not in_string and cut == str.len(line)
+            cut = i
+    str.slice(line, 0, cut)
+
+// The value of the text `v`: the content of a string with its escapes
+// decoded, or a boolean.  `None` for anything else.
+fn value_of(v: Str) -> ?Str
+    if v == "true" or v == "false"
+        return Some(v)
+    if str.len(v) < 2 or not str.starts_with(v, "\"") or not str.ends_with(v, "\"")
+        return None
+    let inner = str.slice(v, 1, str.len(v) - 1)
+    var out = ""
+    var i = 0
+    var bad = false
+    while i < str.len(inner)
+        let c = str.slice(inner, i, i + 1)
+        if c == "\\"
+            let d = str.slice(inner, i + 1, i + 2)
+            if d == "n"
+                out = out + "\n"
+            elif d == "t"
+                out = out + "\t"
+            elif d == "\"" or d == "\\"
+                out = out + d
+            else
+                bad = true
+            i += 2
+        elif c == "\""
+            bad = true
+            i += 1
+        else
+            out = out + c
+            i += 1
+    if bad
+        None
+    else
+        Some(out)
+
+// Whether `s` is a bare key or a dotted run of them.
+fn is_name(s: Str) -> Bool
+    var ok = str.len(s) > 0
+    for i in 0..str.len(s)
+        let b = str.byte_at_or(s, i, 0)
+        if not (b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' or b == '-' or b == '.')
+            ok = false
+    ok
+
+// The entries of the policy text `text`; `file` names it in a fault.
+//
+// ```novo
+// use hgtoml
+//
+// fn main() [io]
+//     match hgtoml.parse("[gates]\nwarnings = \"error\"\n", "gates.toml")
+//         Err(e) => println(e.message())
+//         Ok(es) => println("${es[0].table}.${es[0].key} = ${es[0].value}")   // gates.warnings = error
+// ```
+pub fn parse(text: Str, file: Str) -> Result<[Entry], HgFault> []
+    var out: [Entry] = []
+    var table = ""
+    var counts: [Str] = []
+    let lines = str.lines(text)
+    for n in 0..list.len(lines)
+        let line = str.trim(without_comment(lines[n]))
+        let at = n + 1
+        if line == ""
+            continue
+        if str.starts_with(line, "[[")
+            if not str.ends_with(line, "]]") or not is_name(str.slice(line, 2, str.len(line) - 2))
+                return Err(HgPolicy(file, at, 1, "an array of tables is written [[name]]"))
+            let name = str.slice(line, 2, str.len(line) - 2)
+            list.push(counts, name)
+            table = "${name}#${list.len(list.filter(counts, c => c == name))}"
+            list.push(out, Entry { table: table, key: "", value: "", line: at })
+        elif str.starts_with(line, "[")
+            if not str.ends_with(line, "]") or not is_name(str.slice(line, 1, str.len(line) - 1))
+                return Err(HgPolicy(file, at, 1, "a table header is written [name]"))
+            table = str.slice(line, 1, str.len(line) - 1)
+        else
+            match str.index(line, "=")
+                None    =>
+                    return Err(HgPolicy(file, at, 1, "expected `key = value`"))
+                Some(i) =>
+                    let key = str.trim(str.slice(line, 0, i))
+                    let after = str.slice(line, i + 1, str.len(line))
+                    let raw = str.trim(after)
+                    let value_col = i + 2 + str.len(after) - str.len(str.trim_start(after))
+                    if not is_name(key)
+                        return Err(HgPolicy(file, at, 1, "the key `${key}` is not a plain name"))
+                    if list.any(out, e => e.table == table and e.key == key)
+                        return Err(HgPolicy(file, at, 1, "the key `${key}` is set twice in the table `${table}`"))
+                    match value_of(raw)
+                        None    =>
+                            return Err(HgPolicy(file,
+                                at,
+                                value_col,
+                                "the value is neither a double-quoted string nor true or false"))
+                        Some(v) => list.push(out, Entry { table: table, key: key, value: v, line: at })
+    Ok(out)
+
+// The value of `key` in `table`, or `None`.
+//
+// ```novo
+// use hgtoml
+//
+// fn main() [io]
+//     let es = hgtoml.parse("[a]\nb = \"c\"\n", "x")!
+//     println(hgtoml.get(es, "a", "b") ?? "")   // c
+// ```
+pub fn get(es: [Entry], table: Str, key: Str) -> ?Str []
+    match list.find(es, e => e.table == table and e.key == key)
+        Some(e) => Some(e.value)
+        None    => None
+
+// The entries of `table`, in file order.
+pub fn entries_of(es: [Entry], table: Str) -> [Entry] []
+    list.filter(es, e => e.table == table)
+
+// How many tables the array of tables `name` has: the number of its
+// `[[name]]` headers.
+pub fn table_count(es: [Entry], name: Str) -> Int []
+    list.len(list.filter(es, e => e.key == "" and str.starts_with(e.table, "${name}#")))

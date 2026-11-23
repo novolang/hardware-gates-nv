@@ -1,0 +1,75 @@
+// hgproject — what a KiCad project file says about a board's checks.
+//
+// `kicad-cli` writes every violation it finds into its JSON report, also
+// the ones a person excluded in the editor: KiCad 10.0.8 reports the
+// project's exclusions as ordinary violations (checked on the five
+// exclusions of the CM5 MINIMA demo).  The exclusions are in the project
+// file, `board.design_settings.drc_exclusions`, as a list of pairs: a key
+// `rule|x|y|main-uuid|second-uuid` and the comment the person gave.  The
+// position in the key is the marker's, which a report does not carry, so
+// an exclusion is matched to a violation by its rule and by the uuids of
+// the violation's first two items; a violation with one item has the
+// all-zero uuid as its second.
+//
+// The format of an ERC exclusion in the project file is not known: the
+// demo projects of KiCad 10.0.8 hold none.  An ERC violation is therefore
+// never matched to an exclusion, and shows as the violation it is.
+
+use std.json
+use hgreport
+
+// The uuid KiCad writes where a marker has no second item.
+pub const NO_ITEM = "00000000-0000-0000-0000-000000000000"
+
+// One exclusion of the project: the rule, the uuids of the two items,
+// and the person's comment.
+pub struct Exclusion
+    vtype: Str
+    main: Str
+    aux: Str
+    comment: Str
+
+// The exclusions of the board in the text of a `.kicad_pro` file; the
+// empty list when the text is not JSON or holds none.
+//
+// ```novo
+// use hgproject
+//
+// fn main() [io]
+//     let text = "{\"board\": {\"design_settings\": {\"drc_exclusions\": [[\"clearance|1|2|a|b\", \"checked\"]]}}}"
+//     println("${list.len(hgproject.drc_exclusions(text))}")   // 1
+// ```
+pub fn drc_exclusions(text: Str) -> [Exclusion] []
+    var out: [Exclusion] = []
+    let doc = match json.parse(text)
+        Some(d) => d
+        None    =>
+            return out
+    let board = match json.get(doc, "board")
+        Some(b) => b
+        None    =>
+            return out
+    let ds = match json.get(board, "design_settings")
+        Some(d) => d
+        None    =>
+            return out
+    for e in json.get_list(ds, "drc_exclusions") ?? []
+        let key = json.to_str(json.index(e, 0) ?? json.null()) ?? ""
+        let comment = json.to_str(json.index(e, 1) ?? json.null()) ?? ""
+        let parts = str.split(key, "|")
+        if list.len(parts) == 5
+            list.push(out, Exclusion { vtype: parts[0], main: parts[3], aux: parts[4], comment: comment })
+    out
+
+// Whether `x` excludes the violation `v`: the same rule, and the same
+// first item and second item.
+pub fn excludes(x: Exclusion, v: Violation) -> Bool []
+    let main = if list.len(v.items) > 0
+        v.items[0].uuid
+    else
+        NO_ITEM
+    let aux = if list.len(v.items) > 1
+        v.items[1].uuid
+    else
+        NO_ITEM
+    v.tool == "drc" and v.vtype == x.vtype and main == x.main and aux == x.aux

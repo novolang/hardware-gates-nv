@@ -1,0 +1,153 @@
+// hgjudge — a report and a policy make a verdict.
+//
+// Every violation of a report lands in one of five places.  An
+// `exclusion` is a violation the person excluded in KiCad: it is counted
+// and listed and never fails.  A violation the policy `ignore`s is
+// counted.  A violation an `[[accept]]` covers is listed with its reason
+// and does not fail.  What is left is an error or a warning at the level
+// `hgpolicy.level_of` gives, and a verdict passes when it has no error.
+
+use hgreport
+use hgpolicy
+use hgproject
+
+// One line of a verdict: the level it ended at, the rule, the text a
+// person reads, and for an accepted violation the reason.
+pub struct Finding
+    level: Str
+    vtype: Str
+    text: Str
+    reason: Str
+
+// What a gate found.
+//
+// `errors`, `warnings`, `accepted` and `exclusions` list findings (an
+// exclusion's reason is the comment the person gave in KiCad);
+// `excluded` and `ignored` count violations that were set aside, the
+// first including those of `exclusions`; `total` is how many violations
+// the report held.
+pub struct Verdict
+    tool: Str
+    source: Str
+    passed: Bool
+    errors: [Finding]
+    warnings: [Finding]
+    accepted: [Finding]
+    exclusions: [Finding]
+    excluded: Int
+    ignored: Int
+    total: Int
+
+// The text of a violation: where it is, what rule, what it is about.
+//
+// A schematic violation names its sheet and a board violation its
+// position; both give the position of the first item, in millimetres.
+//
+// ```novo
+// use hgreport
+// use hgjudge
+//
+// fn main() [io]
+//     let v = Violation { tool: "drc", vtype: "clearance", severity: "error", description: "too close", sheet: "", kind: "violation", items: [Item { description: "Track on F.Cu", x: 1.5, y: 2.0, uuid: "" }] }
+//     println(hgjudge.text_of("b.kicad_pcb", v))   // b.kicad_pcb (1.5, 2) mm: too close [clearance]: Track on F.Cu
+// ```
+pub fn text_of(source: Str, v: Violation) -> Str []
+    let where = if v.sheet != ""
+        "${source} sheet ${v.sheet}"
+    else
+        source
+    let at = if list.len(v.items) > 0
+        " (${v.items[0].x}, ${v.items[0].y}) mm"
+    else
+        ""
+    let names = str.join(list.map(v.items, i => i.description), "; ")
+    let about = if names == ""
+        ""
+    else
+        ": ${names}"
+    "${where}${at}: ${v.description} [${v.vtype}]${about}"
+
+// The exclusion of the project that covers `v`, if there is one.
+fn excluded_by(xs: [Exclusion], v: Violation) -> ?Exclusion
+    list.find(xs, x => hgproject.excludes(x, v))
+
+// The verdict of a report under a policy and the exclusions of the
+// project.
+//
+// ```novo
+// use hgreport
+// use hgpolicy
+// use hgjudge
+//
+// fn main() [io]
+//     let r = Report { tool: "drc", source: "b.kicad_pcb", version: "10.0.8", violations: [] }
+//     println("${hgjudge.judge(r, hgpolicy.defaults(), []).passed}")   // true
+// ```
+pub fn judge(r: Report, p: Policy, xs: [Exclusion]) -> Verdict []
+    var errors: [Finding] = []
+    var warnings: [Finding] = []
+    var accepted: [Finding] = []
+    var exclusions: [Finding] = []
+    var excluded = 0
+    var ignored = 0
+    for v in r.violations
+        if v.severity == "exclusion"
+            excluded += 1
+            list.push(exclusions, Finding { level: "exclusion",
+                vtype: v.vtype,
+                text: text_of(r.source, v),
+                reason: "excluded in KiCad" })
+        else
+            match excluded_by(xs, v)
+                Some(x) =>
+                    excluded += 1
+                    list.push(exclusions, Finding { level: "exclusion",
+                        vtype: v.vtype,
+                        text: text_of(r.source, v),
+                        reason: x.comment })
+                None    =>
+                    let level = hgpolicy.level_for(p, v)
+                    if level == "ignore"
+                        ignored += 1
+                    else
+                        let text = text_of(r.source, v)
+                        match hgpolicy.accepted(p, v)
+                            Some(a) => list.push(accepted,
+                                Finding { level: level, vtype: v.vtype, text: text, reason: a.reason })
+                            None    =>
+                                if level == "error"
+                                    list.push(errors,
+                                        Finding { level: level, vtype: v.vtype, text: text, reason: "" })
+                                else
+                                    list.push(warnings,
+                                        Finding { level: level, vtype: v.vtype, text: text, reason: "" })
+    Verdict { tool: r.tool,
+        source: r.source,
+        passed: list.len(errors) == 0,
+        errors: errors,
+        warnings: warnings,
+        accepted: accepted,
+        exclusions: exclusions,
+        excluded: excluded,
+        ignored: ignored,
+        total: list.len(r.violations) }
+
+// The verdict as lines of text: a heading with the counts, then every
+// error, every warning and every accepted violation with its reason.
+pub fn lines(v: Verdict) -> [Str] []
+    var out: [Str] = []
+    let head = if v.passed
+        "pass"
+    else
+        "FAIL"
+    list.push(out,
+        "${v.tool}: ${head}: ${list.len(v.errors)} error(s), ${list.len(v.warnings)} warning(s), ${list.len(v.accepted)} accepted, ${v.excluded} excluded, ${v.ignored} ignored, of ${v.total}")
+    for f in v.errors
+        list.push(out, "  error    ${f.text}")
+    for f in v.warnings
+        list.push(out, "  warning  ${f.text}")
+    for f in v.accepted
+        list.push(out, "  accepted ${f.text} -- ${f.reason}")
+    for f in v.exclusions
+        list.push(out, "  excluded ${f.text} -- ${f.reason}")
+    out

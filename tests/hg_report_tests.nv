@@ -1,0 +1,92 @@
+// hg_report_tests — the JSON reports of kicad-cli 10.0.8, read into
+// violations.  The reports in tests/reports were written by that release
+// on the fixture projects.
+
+use std.test
+use std.fs
+use hgfault
+use hgreport
+
+// The text of the recorded report `name`.
+fn recorded(name: Str) -> Str [fs]
+    fs.read("tests/reports/${name}.json") ?? ""
+
+// The report `name` read as `tool`, or the message of the fault.
+fn read_as(tool: Str, name: Str) -> Report [fs]
+    match hgreport.parse(tool, recorded(name), name)
+        Ok(r)  => r
+        Err(e) => Report { tool: "fault", source: e.message(), version: "", violations: [] }
+
+// The fault message of reading `text` as `tool`.
+fn refusal(tool: Str, text: Str) -> Str
+    match hgreport.parse(tool, text, "r.json")
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_an_erc_report_has_one_violation_for_each_entry_of_each_sheet() [fs]
+    let r = read_as("erc", "erc_bad")
+    test.assert_eq(r.tool, "erc")
+    test.assert_eq(r.source, "mini.kicad_sch")
+    test.assert_eq(r.version, "10.0.8")
+    test.assert_eq(list.len(r.violations), 15)
+    let errors = list.filter(r.violations, v => v.severity == "error")
+    test.assert_eq(list.len(errors), 6)
+    test.assert_eq(errors[0].vtype, "pin_not_connected")
+    test.assert_eq(errors[0].sheet, "/")
+    test.assert_eq(errors[0].kind, "violation")
+    test.assert_eq(errors[0].description, "Pin not connected")
+
+@test
+fn test_an_item_has_its_description_its_position_and_its_uuid() [fs]
+    let r = read_as("erc", "erc_bad")
+    let v = list.filter(r.violations, x => x.vtype == "pin_not_connected")[0]
+    test.assert_eq(list.len(v.items), 1)
+    test.assert_eq(v.items[0].description, "Symbol R1 Pin 1 [Passive, Line]")
+    test.assert_eq(v.items[0].x, 100.0)
+    test.assert_eq(v.items[0].y, 96.19)
+    test.assert_eq(str.len(v.items[0].uuid), 36)
+
+@test
+fn test_a_drc_report_has_its_violations_and_its_parity_items_apart() [fs]
+    let r = read_as("drc", "drc_parity")
+    test.assert_eq(r.tool, "drc")
+    test.assert_eq(r.source, "mini.kicad_pcb")
+    let parity = list.filter(r.violations, v => v.kind == "parity")
+    test.assert_eq(list.len(parity), 8)
+    test.assert_eq(parity[4].vtype, "missing_footprint")
+    test.assert_eq(parity[4].description, "Missing footprint R3 (4.7k)")
+    let plain = list.filter(r.violations, v => v.kind == "violation")
+    test.assert_eq(list.len(plain), 6)
+    test.assert_eq(plain[0].sheet, "")
+    test.assert_eq(plain[0].tool, "drc")
+
+@test
+fn test_unconnected_items_of_a_drc_report_are_violations_of_their_own_kind()
+    let text = "{\"source\": \"b.kicad_pcb\", \"kicad_version\": \"10.0.8\", \"violations\": [], \"unconnected_items\": [{\"type\": \"unconnected_items\", \"severity\": \"error\", \"description\": \"Missing connection between items\", \"items\": [{\"description\": \"Pad 1 of R1\", \"pos\": {\"x\": 1.0, \"y\": 2.0}, \"uuid\": \"u\"}]}], \"schematic_parity\": []}"
+    match hgreport.parse("drc", text, "r.json")
+        Err(_) => test.assert(false)
+        Ok(r)  =>
+            test.assert_eq(list.len(r.violations), 1)
+            test.assert_eq(r.violations[0].kind, "unconnected")
+            test.assert_eq(r.violations[0].items[0].x, 1.0)
+
+@test
+fn test_a_violation_with_no_items_severity_or_position_still_reads()
+    let text = "{\"violations\": [{\"type\": \"x\", \"description\": \"d\"}, {\"type\": \"y\", \"severity\": \"warning\", \"description\": \"e\", \"items\": [{\"description\": \"i\"}]}]}"
+    match hgreport.parse("drc", text, "r.json")
+        Err(_) => test.assert(false)
+        Ok(r)  =>
+            test.assert_eq(r.source, "")
+            test.assert_eq(r.violations[0].severity, "error")
+            test.assert_eq(list.len(r.violations[0].items), 0)
+            test.assert_eq(r.violations[1].items[0].x, 0.0)
+            test.assert_eq(r.violations[1].items[0].uuid, "")
+
+@test
+fn test_a_report_that_is_not_the_expected_json_is_refused_by_name()
+    test.assert_eq(refusal("drc", "not json"), "r.json: the report is not JSON")
+    test.assert_eq(refusal("erc", "{\"violations\": []}"), "r.json: the ERC report has no `sheets`")
+    test.assert_eq(refusal("drc", "{\"sheets\": []}"), "r.json: the DRC report has no `violations`")
+    test.assert_eq(refusal("erc", "{\"sheets\": []}"), "ok")
+    test.assert_eq(hgfault.code_of(HgReport("f", "w")), "report")

@@ -1,0 +1,183 @@
+// hgexport — the files a revision needs, each made by kicad-cli with
+// flags the installed release lists.
+//
+// | Export          | Command and flags                                                     |
+// |-----------------|-----------------------------------------------------------------------|
+// | Gerbers         | `pcb export gerbers -o DIR/ -l LAYERS --subtract-soldermask BOARD`  |
+// | Drill files     | `pcb export drill -o DIR/ --format excellon --drill-origin absolute |
+// |                 |  --excellon-zeros-format decimal --excellon-oval-format alternate    |
+// |                 |  -u mm --generate-map --map-format pdf BOARD`                        |
+// | Positions       | `pcb export pos -o FILE --side both --format csv --units mm BOARD`   |
+// | Bill of material| `sch export bom -o FILE --fields ... --labels ... --group-by ...     |
+// |                 |  --sort-field Reference --ref-range-delimiter '' SCHEMATIC`          |
+// | Schematic PDF   | `sch export pdf -o FILE SCHEMATIC`                                   |
+// | Board STEP      | `pcb export step -f -o FILE BOARD`                                   |
+//
+// The Gerber options are those of JLCPCB's article on KiCad 8 (Protel
+// file names, the default; soldermask subtracted from the silkscreen) and
+// its drill options (alternate oval mode, absolute origin, millimetres,
+// decimal zeros).  The layer names are KiCad 10's canonical names: the
+// copper layers the board has, the paste, silkscreen and mask of both
+// sides, and Edge.Cuts.
+//
+// The export commands document no exit codes.  An export passes when the
+// command exits with 0, every file it should write exists and is not
+// empty, and no file is older than the board it was made from.
+
+use std.fs
+use hgcli
+
+// What one export did: its name, whether it passed, the files it wrote
+// (relative to the revision directory), and one line about it.
+pub struct Export
+    name: Str
+    ok: Bool
+    files: [Str]
+    detail: Str
+
+// The copper layers a board file declares, front to back: `F.Cu`, then
+// `In1.Cu` and so on for the inner layers the layer list names, then
+// `B.Cu`.
+//
+// ```novo
+// use hgexport
+//
+// fn main() [io]
+//     println("${hgexport.copper_layers("(layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (2 \"B.Cu\" signal))")}")   // [F.Cu, In1.Cu, B.Cu]
+// ```
+pub fn copper_layers(board_text: Str) -> [Str] []
+    var out: [Str] = ["F.Cu"]
+    for n in 1..31
+        let name = "In${n}.Cu"
+        if str.contains(board_text, "\"${name}\" signal") or str.contains(board_text, "\"${name}\" power") or str.contains(board_text, "\"${name}\" mixed") or str.contains(board_text, "\"${name}\" jumper")
+            list.push(out, name)
+    list.push(out, "B.Cu")
+    out
+
+// The layers a JLCPCB Gerber set holds for a board with these copper layers.
+pub fn gerber_layers(copper: [Str]) -> Str []
+    str.join(list.concat(copper,
+        ["F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen", "F.Mask", "B.Mask", "Edge.Cuts"]),
+    ",")
+
+// The names of the files in `dir`, as paths relative to `base`, that
+// `keep` accepts, in order.
+fn files_in(base: Str, dir: Str, keep: fn(Str) -> Bool) -> [Str] [fs]
+    var out: [Str] = []
+    for n in fs.read_dir("${base}/${dir}")
+        if keep(n)
+            list.push(out, "${dir}/${n}")
+    list.sort(list.clone(out))
+
+// The files of `want` that are missing or empty, or older than `newer`.
+fn bad_files(base: Str, want: [Str], newer: Int) -> [Str] [fs]
+    var bad: [Str] = []
+    for f in want
+        let size = fs.size("${base}/${f}") ?? 0
+        let when = fs.file_mtime("${base}/${f}") ?? 0
+        if size == 0
+            list.push(bad, "${f} is missing or empty")
+        elif when < newer
+            list.push(bad, "${f} is older than the file it was made from")
+    bad
+
+// The export `name` judged from the command that made it.
+fn judged(name: Str, ran: Ran, base: Str, want: [Str], newer: Int) -> Export [fs]
+    if ran.status != 0
+        return Export { name: name,
+            ok: false,
+            files: [],
+            detail: "exit status ${ran.status}: ${str.trim(ran.output)}" }
+    if list.len(want) == 0
+        return Export { name: name, ok: false, files: [], detail: "the command wrote no file" }
+    let bad = bad_files(base, want, newer)
+    if list.len(bad) > 0
+        Export { name: name, ok: false, files: want, detail: str.join(bad, "; ") }
+    else
+        Export { name: name, ok: true, files: want, detail: "${list.len(want)} file(s)" }
+
+// An export that could not start, because the installed release lacks flags.
+fn lacking(name: Str, k: Kicad, flags: [Str]) -> Export
+    Export { name: name,
+        ok: false,
+        files: [],
+        detail: "kicad-cli ${k.version} does not list ${str.join(flags, ", ")}" }
+
+// The Gerbers of the board into `rev/gerber`.
+pub fn gerbers(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
+    let missing = hgcli.missing_flags(k, "pcb export gerbers", ["--layers", "--subtract-soldermask"])
+    if list.len(missing) > 0
+        return lacking("gerbers", k, missing)
+    let layers = gerber_layers(copper_layers(fs.read(board) ?? ""))
+    fs.mkdir_all("${rev}/gerber")
+    let ran = hgcli.run("${k.cmd} pcb export gerbers -o ${hgcli.quote("${rev}/gerber/")} -l ${hgcli.quote(layers)} --subtract-soldermask ${hgcli.quote(board)}")
+    judged("gerbers",
+        ran,
+        rev,
+        files_in(rev, "gerber", n => not str.ends_with(n, ".drl") and not str.ends_with(n, ".pdf")),
+        newer)
+
+// The drill files and the drill map of the board into `rev/gerber`.
+pub fn drill(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
+    let missing = hgcli.missing_flags(k, "pcb export drill", ["--format",
+        "--drill-origin",
+        "--excellon-zeros-format",
+        "--excellon-oval-format",
+        "--generate-map",
+        "--map-format"])
+    if list.len(missing) > 0
+        return lacking("drill", k, missing)
+    fs.mkdir_all("${rev}/gerber")
+    let ran = hgcli.run("${k.cmd} pcb export drill -o ${hgcli.quote("${rev}/gerber/")} --format excellon --drill-origin absolute --excellon-zeros-format decimal --excellon-oval-format alternate -u mm --generate-map --map-format pdf ${hgcli.quote(board)}")
+    judged("drill",
+        ran,
+        rev,
+        files_in(rev, "gerber", n => str.ends_with(n, ".drl") or str.ends_with(n, ".pdf")),
+        newer)
+
+// The component positions of both sides, in millimetres, as CSV.
+pub fn positions(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
+    let missing = hgcli.missing_flags(k, "pcb export pos", ["--side", "--format", "--units"])
+    if list.len(missing) > 0
+        return lacking("positions", k, missing)
+    fs.mkdir_all(rev)
+    let ran = hgcli.run("${k.cmd} pcb export pos -o ${hgcli.quote("${rev}/pos.csv")} --side both --format csv --units mm ${hgcli.quote(board)}")
+    judged("positions", ran, rev, ["pos.csv"], newer)
+
+// The bill of materials as CSV, one line for each group of parts that
+// agree in value, footprint, part number and do-not-populate flag, with
+// every designator named and no range.  `part_field` is the symbol field
+// that holds the manufacturer's part number.
+pub fn bom(k: Kicad, schematic: Str, part_field: Str, rev: Str, newer: Int) -> Export [io, fs]
+    let missing = hgcli.missing_flags(k,
+        "sch export bom",
+        ["--fields", "--labels", "--group-by", "--sort-field", "--ref-range-delimiter"])
+    if list.len(missing) > 0
+        return lacking("bom", k, missing)
+    fs.mkdir_all(rev)
+    let fields = "Reference,Value,Footprint,${part_field},\${QUANTITY},\${DNP}"
+    let labels = "Designator,Comment,Footprint,${part_field},Quantity,DNP"
+    let group = "Value,Footprint,${part_field},\${DNP}"
+    let ran = hgcli.run("${k.cmd} sch export bom -o ${hgcli.quote("${rev}/bom.csv")} --fields ${hgcli.quote(fields)} --labels ${hgcli.quote(labels)} --group-by ${hgcli.quote(group)} --sort-field Reference --ref-range-delimiter '' ${hgcli.quote(schematic)}")
+    judged("bom", ran, rev, ["bom.csv"], newer)
+
+// The schematic as a PDF.
+pub fn schematic_pdf(k: Kicad, schematic: Str, rev: Str, newer: Int) -> Export [io, fs]
+    fs.mkdir_all(rev)
+    let ran = hgcli.run("${k.cmd} sch export pdf -o ${hgcli.quote("${rev}/schematic.pdf")} ${hgcli.quote(schematic)}")
+    judged("schematic-pdf", ran, rev, ["schematic.pdf"], newer)
+
+// The board as a STEP file.  A footprint whose 3D model is not found is
+// left out by KiCad and named in the output; the count is in the detail.
+pub fn step(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
+    fs.mkdir_all(rev)
+    let ran = hgcli.run("${k.cmd} pcb export step -f -o ${hgcli.quote("${rev}/board.step")} ${hgcli.quote(board)}")
+    let e = judged("step", ran, rev, ["board.step"], newer)
+    let absent = str.count(ran.output, "Could not add 3D model")
+    if absent > 0 and e.ok
+        Export { name: e.name,
+            ok: true,
+            files: e.files,
+            detail: "${e.detail}; ${absent} model(s) not found and left out" }
+    else
+        e

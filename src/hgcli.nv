@@ -1,0 +1,101 @@
+// hgcli — finding kicad-cli and running it.
+//
+// KiCad 8, 9 and 10 are the releases the gates run.  `locate` tries
+// `kicad-cli` on the path and then the Flatpak `org.kicad.KiCad`, reads
+// the release from `kicad-cli version`, and refuses any other.  Flags
+// differ between releases, so a gate asks the installed command's
+// `--help` for each flag before it passes it, and says which flag a
+// release lacks.
+//
+// Paths are quoted for the shell with single quotes.  A Flatpak sees the
+// home directory and not `/tmp`, so a project outside the home directory
+// is a fault of the project's place, not of the gate.
+
+use std.process
+use hgfault
+
+// An installed kicad-cli: the command that starts it and its release.
+pub struct Kicad
+    cmd: Str
+    version: Str
+    major: Int
+
+// The outcome of one command: its exit status and everything it printed.
+pub struct Ran
+    status: Int
+    output: Str
+
+// The text between single quotes, with every quote in it escaped, so a
+// shell reads `s` back as one word.
+//
+// ```novo
+// use hgcli
+//
+// fn main() [io]
+//     println(hgcli.quote("a b"))   // 'a b'
+// ```
+pub fn quote(s: Str) -> Str []
+    "'" + str.replace(s, "'", "'\\''") + "'"
+
+// The major release in the text `kicad-cli version` printed, such as
+// `10` for `10.0.8`, or `None` when the text does not begin with a number.
+//
+// ```novo
+// use hgcli
+//
+// fn main() [io]
+//     println("${hgcli.major_of("10.0.8") ?? -1}")   // 10
+// ```
+pub fn major_of(text: Str) -> ?Int []
+    let head = str.trim(text)
+    match str.index(head, ".")
+        Some(i) => str.to_int(str.slice(head, 0, i))
+        None    => str.to_int(head)
+
+// The release `text` names, refused unless it is 8, 9 or 10.
+pub fn release_of(text: Str) -> Result<Kicad, HgFault> []
+    let v = str.trim(text)
+    match major_of(v)
+        None    => Err(HgVersion(v))
+        Some(m) =>
+            if m < 8 or m > 10
+                Err(HgVersion(v))
+            else
+                Ok(Kicad { cmd: "", version: v, major: m })
+
+// What a command printed and the status it exited with.
+pub fn run(cmd: Str) -> Ran [io]
+    match process.run("( ${cmd} ) 2>&1")
+        (out, code) => Ran { status: code, output: out }
+
+// The first of the commands `tries` that answers `version` with a
+// release of 8 to 10, with the fault of the last release it refused, or
+// `HgNoKicad` when none answered.
+pub fn locate_among(tries: [Str]) -> Result<Kicad, HgFault> [io]
+    var refused: ?HgFault = None
+    for c in tries
+        let r = run("${c} version")
+        if r.status == 0
+            match release_of(r.output)
+                Ok(k)  =>
+                    return Ok(Kicad { cmd: c, version: k.version, major: k.major })
+                Err(e) =>
+                    refused = Some(e)
+    match refused
+        Some(e) => Err(e)
+        None    => Err(HgNoKicad)
+
+// Finds an installed kicad-cli of release 8 to 10: `kicad-cli` on the
+// path, or else the Flatpak.
+pub fn locate() -> Result<Kicad, HgFault> [io]
+    locate_among(["kicad-cli", "flatpak run --command=kicad-cli org.kicad.KiCad"])
+
+// The text of `--help` for a subcommand, such as `pcb export gerbers`.
+pub fn help_of(k: Kicad, sub: Str) -> Str [io]
+    run("${k.cmd} ${sub} --help").output
+
+// The flags among `wanted` that the installed command does not list in
+// its help for `sub`.
+pub fn missing_flags(k: Kicad, sub: Str, wanted: [Str]) -> [Str] [io]
+    let help = help_of(k, sub)
+    list.filter(wanted, f => not str.contains(help, f))
