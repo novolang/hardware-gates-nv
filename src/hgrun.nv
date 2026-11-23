@@ -215,7 +215,7 @@ fn run_project(hwdir: Str, rev: Str, k: Kicad, policy: Policy) -> Result<Gate, H
         if f != "" and fs.is_file(f)
             list.push(inputs, str.slice(f, str.len(hwdir) + 1, str.len(f)))
     fs.write("${rev_dir}/${hgmanifest.FILE}",
-        hgmanifest.build(k.version, hwdir, inputs, rev_dir, hgmanifest.outputs_of(rev_dir)))
+        hgmanifest.build("hardware-gates-nv 0.1.0", k.version, hwdir, inputs, rev_dir, hgmanifest.outputs_of(rev_dir)))
     Ok(g)
 
 // Runs every gate of the revision `rev` of the project under `root`.

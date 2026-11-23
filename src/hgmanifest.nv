@@ -28,15 +28,15 @@ fn entry(base: Str, rel: Str) -> JsonValueH [fs]
         ("sha256", json.string(hash_of("${base}/${rel}"))),
         ("bytes", json.int(fs.size("${base}/${rel}") ?? 0))])
 
-// The text of a manifest.
+// The text of a manifest written by `tool`, a name and a version.
 //
 // `inputs` are paths relative to `design_dir` and `outputs` paths
 // relative to `rev_dir`.  Both lists are sorted by the writer.
-pub fn build(kicad_version: Str, design_dir: Str, inputs: [Str], rev_dir: Str,
+pub fn build(tool: Str, kicad_version: Str, design_dir: Str, inputs: [Str], rev_dir: Str,
              outputs: [Str]) -> Str [fs]
     let ins = list.map(list.sort(list.clone(inputs)), p => entry(design_dir, p))
     let outs = list.map(list.sort(list.clone(outputs)), p => entry(rev_dir, p))
-    json.pretty(json.object([("tool", json.string("hardware-gates-nv 0.1.0")),
+    json.pretty(json.object([("tool", json.string(tool)),
         ("kicad", json.string(kicad_version)),
         ("inputs", json.array(ins)),
         ("outputs", json.array(outs))])) + "\n"

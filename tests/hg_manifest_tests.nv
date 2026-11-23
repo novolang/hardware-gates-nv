@@ -22,7 +22,7 @@ fn test_the_manifest_lists_inputs_and_outputs_sorted_with_their_hashes() [io, fs
     fs.write("${dir}/design/a.kicad_sch", "sheet")
     fs.write("${dir}/rev/pos.csv", "x")
     fs.write("${dir}/rev/gerber/f.gtl", "y")
-    let text = hgmanifest.build("10.0.8",
+    let text = hgmanifest.build("hardware-gates-nv 0.1.0", "10.0.8",
         "${dir}/design",
         ["b.kicad_pcb", "a.kicad_sch"],
         "${dir}/rev",
@@ -47,7 +47,12 @@ fn test_a_changed_design_file_a_changed_output_and_a_missing_one_are_each_named(
     fs.write("${dir}/design/b.kicad_sch", "two")
     fs.write("${dir}/rev/o.csv", "three")
     fs.write("${dir}/rev/p.csv", "four")
-    let text = hgmanifest.build("9.0.1", "${dir}/design", ["a.kicad_pcb", "b.kicad_sch"], "${dir}/rev", ["o.csv", "p.csv"])
+    let text = hgmanifest.build("hardware-gates-nv 0.1.0",
+        "9.0.1",
+        "${dir}/design",
+        ["a.kicad_pcb", "b.kicad_sch"],
+        "${dir}/rev",
+        ["o.csv", "p.csv"])
     fs.write("${dir}/design/a.kicad_pcb", "changed")
     fs.delete("${dir}/design/b.kicad_sch")
     fs.write("${dir}/rev/o.csv", "edited")
