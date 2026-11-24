@@ -63,6 +63,17 @@ pub fn release_of(text: Str) -> Result<Kicad, HgFault> []
             else
                 Ok(Kicad { cmd: "", version: v, major: m })
 
+// The line of `text` that gives a release number, as `10.0.8`, or the
+// whole text when no line does.  KiCad prints a warning ahead of the number
+// when another kicad-cli of the same release is running (`Invalid lock
+// file ...`), and the answer is read from the line that holds the number.
+pub fn version_line(text: Str) -> Str []
+    let hits = list.filter(list.map(str.split(text, "\n"), l => str.trim(l)), l => regex.is_match("^[0-9]+\\.[0-9]+", l))
+    if list.len(hits) == 0
+        text
+    else
+        hits[0]
+
 // What a command printed and the status it exited with.
 pub fn run(cmd: Str) -> Ran [io]
     match process.run("( ${cmd} ) 2>&1")
@@ -76,7 +87,7 @@ pub fn locate_among(tries: [Str]) -> Result<Kicad, HgFault> [io]
     for c in tries
         let r = run("${c} version")
         if r.status == 0
-            match release_of(r.output)
+            match release_of(version_line(r.output))
                 Ok(k)  =>
                     return Ok(Kicad { cmd: c, version: k.version, major: k.major })
                 Err(e) =>
@@ -86,9 +97,16 @@ pub fn locate_among(tries: [Str]) -> Result<Kicad, HgFault> [io]
         None    => Err(HgNoKicad)
 
 // Finds an installed kicad-cli of release 8 to 10: `kicad-cli` on the
-// path, or else the Flatpak.
+// path, or else the Flatpak.  Two `flatpak run` of the same application at
+// once fail at random (`bwrap: Can't mkdir /tmp/.X11-unix`, `Extension
+// org.freedesktop.Platform.GL.default has invalid merge-dirs`), and a failed
+// `--help` reads as a missing flag; every Flatpak call here therefore waits
+// on one lock file with `flock`, and a machine with no `flock` is tried
+// without it.
 pub fn locate() -> Result<Kicad, HgFault> [io]
-    locate_among(["kicad-cli", "flatpak run --command=kicad-cli org.kicad.KiCad"])
+    locate_among(["kicad-cli",
+        "flock /tmp/hardware-gates-nv-flatpak.lock flatpak run --command=kicad-cli org.kicad.KiCad",
+        "flatpak run --command=kicad-cli org.kicad.KiCad"])
 
 // The text of `--help` for a subcommand, such as `pcb export gerbers`.
 pub fn help_of(k: Kicad, sub: Str) -> Str [io]
