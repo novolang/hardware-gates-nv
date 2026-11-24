@@ -32,6 +32,9 @@
 //   [exports]
 //   step = "optional"                    # a failed STEP export does not fail the gates (default required)
 //
+//   [do_not_place]                       # parts with no part number, left out on purpose
+//   U1 = "the module is soldered by hand"
+//
 // An accepted violation does not fail a gate and is listed, with its
 // reason, in every report.  An `[[accept]]` with no reason is refused.
 // The gates never edit the project and never write an exclusion into it.
@@ -47,6 +50,11 @@ pub struct Accept
     item: Str
     reason: Str
 
+// One part the person leaves out of the order, and why.
+pub struct Skip
+    ref: Str
+    reason: Str
+
 // A rule's level in the policy.
 pub struct Level
     tool: Str
@@ -60,7 +68,9 @@ pub struct Level
 // between schematic and board counts as; `levels` and `accepts` are the rule
 // levels and the accepted violations; `part_field` is the symbol field
 // that holds the manufacturer's part number; `step` is `required` when a
-// failed STEP export fails the gates and `optional` when it does not.
+// failed STEP export fails the gates and `optional` when it does not;
+// `do_not_place` lists the parts the person leaves out of the order, each
+// with its reason.
 pub struct Policy
     schematic: Str
     board: Str
@@ -68,6 +78,7 @@ pub struct Policy
     parity: Str
     part_field: Str
     step: Str
+    do_not_place: [Skip]
     levels: [Level]
     accepts: [Accept]
 
@@ -88,6 +99,7 @@ pub fn defaults() -> Policy []
         parity: "error",
         part_field: "LCSC",
         step: "required",
+        do_not_place: [],
         levels: [],
         accepts: [] }
 
@@ -150,6 +162,14 @@ pub fn parse(text: Str, file: Str) -> Result<Policy, HgFault> []
         list.push(levels, l)
     for l in levels_of(es, "drc", file)!
         list.push(levels, l)
+    var skipped: [Skip] = []
+    for e in hgtoml.entries_of(es, "do_not_place")
+        if str.trim(e.value) == ""
+            return Err(HgPolicy(file,
+                e.line,
+                1,
+                "[do_not_place] ${e.key} gives no reason: a part left out of the order says why"))
+        list.push(skipped, Skip { ref: e.key, reason: e.value })
     var accepts: [Accept] = []
     for n in 1..hgtoml.table_count(es, "accept") + 1
         list.push(accepts, accept_of(es, n, file)!)
@@ -159,6 +179,7 @@ pub fn parse(text: Str, file: Str) -> Result<Policy, HgFault> []
         parity: parity,
         part_field: hgtoml.get(es, "bom", "part_field") ?? "LCSC",
         step: step,
+        do_not_place: skipped,
         levels: levels,
         accepts: accepts })
 

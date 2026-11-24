@@ -5,6 +5,16 @@ All notable changes to hardware-gates-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## [0.1.1] — 2026-11-24
+
+### Changed
+
+- The Gerber files, the drill files and the position file are all written relative to the board's auxiliary axis origin (`--use-drill-file-origin` for the Gerbers and the positions, `--drill-origin plot` for the drill files), the way the Fabrication Toolkit writes them. Before, the Gerbers and the drill files were at the page origin, and a placement file made relative to the auxiliary origin did not match them: a first order at JLCPCB drew every part about 12 mm off. A board with no auxiliary origin is unchanged.
+
+### Added
+
+- `[do_not_place]` in the policy: parts left out of the order on purpose, each with its reason; one with no reason is refused.
+
 ## [0.1.0] — 2026-11-23
 
 ### Added

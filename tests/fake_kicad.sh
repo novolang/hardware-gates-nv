@@ -18,7 +18,7 @@
 mode="${FAKE_MODE:-ok}"
 last="${@: -1}"
 if [ "$last" = "--help" ]; then
-  echo "Usage: $* --layers --subtract-soldermask --format --drill-origin --excellon-zeros-format --excellon-oval-format --generate-map --map-format --side --units --fields --labels --group-by --sort-field --ref-range-delimiter"
+  echo "Usage: $* --layers --subtract-soldermask --format --drill-origin --excellon-zeros-format --excellon-oval-format --generate-map --map-format --side --units --fields --labels --group-by --sort-field --ref-range-delimiter --use-drill-file-origin"
   exit 0
 fi
 if [ "$mode" = "fail" ]; then echo "boom"; exit 2; fi

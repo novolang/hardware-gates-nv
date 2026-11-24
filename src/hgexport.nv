@@ -3,11 +3,13 @@
 //
 // | Export          | Command and flags                                                     |
 // |-----------------|-----------------------------------------------------------------------|
-// | Gerbers         | `pcb export gerbers -o DIR/ -l LAYERS --subtract-soldermask BOARD`  |
-// | Drill files     | `pcb export drill -o DIR/ --format excellon --drill-origin absolute |
+// | Gerbers         | `pcb export gerbers -o DIR/ -l LAYERS --subtract-soldermask          |
+// |                 |  --use-drill-file-origin BOARD`                                      |
+// | Drill files     | `pcb export drill -o DIR/ --format excellon --drill-origin plot      |
 // |                 |  --excellon-zeros-format decimal --excellon-oval-format alternate    |
 // |                 |  -u mm --generate-map --map-format pdf BOARD`                        |
-// | Positions       | `pcb export pos -o FILE --side both --format csv --units mm BOARD`   |
+// | Positions       | `pcb export pos -o FILE --side both --format csv --units mm          |
+// |                 |  --use-drill-file-origin BOARD`                                      |
 // | Bill of material| `sch export bom -o FILE --fields ... --labels ... --group-by ...     |
 // |                 |  --sort-field Reference --ref-range-delimiter '' SCHEMATIC`          |
 // | Schematic PDF   | `sch export pdf -o FILE SCHEMATIC`                                   |
@@ -15,8 +17,17 @@
 //
 // The Gerber options are those of JLCPCB's article on KiCad 8 (Protel
 // file names, the default; soldermask subtracted from the silkscreen) and
-// its drill options (alternate oval mode, absolute origin, millimetres,
-// decimal zeros).  The layer names are KiCad 10's canonical names: the
+// its drill options (alternate oval mode, millimetres, decimal zeros).
+//
+// One origin serves every file.  The Gerbers, the drill files and the
+// position file are all written relative to the board's auxiliary axis
+// origin (the "drill/place file origin"), which is what the Fabrication
+// Toolkit does, and a placement file made from them uses the same origin.
+// The article's own settings (absolute origin for the Gerbers and the
+// drill files) are also one origin for all; what must not happen is one
+// file of each kind in a different one, which a first order on 2026-11-24
+// showed: every part drawn about 12 mm off.  A board with no auxiliary
+// origin has it at the page origin, so both readings agree.  The layer names are KiCad 10's canonical names: the
 // copper layers the board has, the paste, silkscreen and mask of both
 // sides, and Edge.Cuts.
 //
@@ -105,12 +116,12 @@ fn lacking(name: Str, k: Kicad, flags: [Str]) -> Export
 
 // The Gerbers of the board into `rev/gerber`.
 pub fn gerbers(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
-    let missing = hgcli.missing_flags(k, "pcb export gerbers", ["--layers", "--subtract-soldermask"])
+    let missing = hgcli.missing_flags(k, "pcb export gerbers", ["--layers", "--subtract-soldermask", "--use-drill-file-origin"])
     if list.len(missing) > 0
         return lacking("gerbers", k, missing)
     let layers = gerber_layers(copper_layers(fs.read(board) ?? ""))
     fs.mkdir_all("${rev}/gerber")
-    let ran = hgcli.run("${k.cmd} pcb export gerbers -o ${hgcli.quote("${rev}/gerber/")} -l ${hgcli.quote(layers)} --subtract-soldermask ${hgcli.quote(board)}")
+    let ran = hgcli.run("${k.cmd} pcb export gerbers -o ${hgcli.quote("${rev}/gerber/")} -l ${hgcli.quote(layers)} --subtract-soldermask --use-drill-file-origin ${hgcli.quote(board)}")
     judged("gerbers",
         ran,
         rev,
@@ -128,7 +139,7 @@ pub fn drill(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
     if list.len(missing) > 0
         return lacking("drill", k, missing)
     fs.mkdir_all("${rev}/gerber")
-    let ran = hgcli.run("${k.cmd} pcb export drill -o ${hgcli.quote("${rev}/gerber/")} --format excellon --drill-origin absolute --excellon-zeros-format decimal --excellon-oval-format alternate -u mm --generate-map --map-format pdf ${hgcli.quote(board)}")
+    let ran = hgcli.run("${k.cmd} pcb export drill -o ${hgcli.quote("${rev}/gerber/")} --format excellon --drill-origin plot --excellon-zeros-format decimal --excellon-oval-format alternate -u mm --generate-map --map-format pdf ${hgcli.quote(board)}")
     judged("drill",
         ran,
         rev,
@@ -137,11 +148,11 @@ pub fn drill(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
 
 // The component positions of both sides, in millimetres, as CSV.
 pub fn positions(k: Kicad, board: Str, rev: Str, newer: Int) -> Export [io, fs]
-    let missing = hgcli.missing_flags(k, "pcb export pos", ["--side", "--format", "--units"])
+    let missing = hgcli.missing_flags(k, "pcb export pos", ["--side", "--format", "--units", "--use-drill-file-origin"])
     if list.len(missing) > 0
         return lacking("positions", k, missing)
     fs.mkdir_all(rev)
-    let ran = hgcli.run("${k.cmd} pcb export pos -o ${hgcli.quote("${rev}/pos.csv")} --side both --format csv --units mm ${hgcli.quote(board)}")
+    let ran = hgcli.run("${k.cmd} pcb export pos -o ${hgcli.quote("${rev}/pos.csv")} --side both --format csv --units mm --use-drill-file-origin ${hgcli.quote(board)}")
     judged("positions", ran, rev, ["pos.csv"], newer)
 
 // The bill of materials as CSV, one line for each group of parts that

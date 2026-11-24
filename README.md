@@ -86,6 +86,9 @@ part_field = "LCSC"                # the symbol field that holds the manufacture
 
 [exports]
 step = "optional"                  # a failed STEP export does not fail the gates (default required)
+
+[do_not_place]                     # parts with no part number that are left out on purpose, each with its reason
+U1 = "the module is soldered by hand"
 ```
 
 The file is read by `hgtoml`, which takes the forms of TOML above and nothing else: tables, arrays of tables, and keys whose values are double-quoted strings or `true` and `false`. Anything more is refused with its line and column. An `[[accept]]` with no reason is refused. An accepted violation does not fail a gate and is listed with its reason in every report. A rule set to `ignore` is only counted.
@@ -98,14 +101,14 @@ Every flag was read in the output of `--help` of kicad-cli 10.0.8, and a gate pa
 
 | Export | Command |
 | --- | --- |
-| Gerbers | `pcb export gerbers -o DIR/ -l LAYERS --subtract-soldermask BOARD` |
-| Drill files and map | `pcb export drill -o DIR/ --format excellon --drill-origin absolute --excellon-zeros-format decimal --excellon-oval-format alternate -u mm --generate-map --map-format pdf BOARD` |
-| Positions | `pcb export pos -o FILE --side both --format csv --units mm BOARD` |
+| Gerbers | `pcb export gerbers -o DIR/ -l LAYERS --subtract-soldermask --use-drill-file-origin BOARD` |
+| Drill files and map | `pcb export drill -o DIR/ --format excellon --drill-origin plot --excellon-zeros-format decimal --excellon-oval-format alternate -u mm --generate-map --map-format pdf BOARD` |
+| Positions | `pcb export pos -o FILE --side both --format csv --units mm --use-drill-file-origin BOARD` |
 | Bill of materials | `sch export bom -o FILE --fields 'Reference,Value,Footprint,PART,${QUANTITY},${DNP}' --labels 'Designator,Comment,Footprint,PART,Quantity,DNP' --group-by 'Value,Footprint,PART,${DNP}' --sort-field Reference --ref-range-delimiter '' SCHEMATIC` |
 | Schematic PDF | `sch export pdf -o FILE SCHEMATIC` |
 | Board STEP | `pcb export step -f -o FILE BOARD` |
 
-The layers are the copper layers the board declares, then `F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts`. The Gerber options and the drill options are those of JLCPCB's article on KiCad 8 (Protel file names, which are KiCad's default; soldermask subtracted from silkscreen; alternate oval mode; absolute origin; millimetres; decimal zeros). The bill of materials has one line for each group of parts, with every designator named: the empty `--ref-range-delimiter` stops KiCad from writing `C2-C4`.
+The layers are the copper layers the board declares, then `F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts`. The Gerber options and the drill options are those of JLCPCB's article on KiCad 8 (Protel file names, which are KiCad's default; soldermask subtracted from silkscreen; alternate oval mode; millimetres; decimal zeros). Every file is written relative to the board's auxiliary axis origin, the way the Fabrication Toolkit writes them: the Gerbers (`--use-drill-file-origin`), the drill files (`--drill-origin plot`) and the positions (`--use-drill-file-origin`). A placement file made from them must use the same origin; a first order at JLCPCB with Gerbers at the page origin and a placement file at the auxiliary origin drew every part about 12 mm off. A board with no auxiliary origin has it at the page origin. The bill of materials has one line for each group of parts, with every designator named: the empty `--ref-range-delimiter` stops KiCad from writing `C2-C4`.
 
 The export commands document no exit codes, so an export passes only when the command exits with 0, every file it should have written exists and is not empty, and no file is older than the board it was made from. A STEP export names the 3D models KiCad did not find, and the count is in the report.
 

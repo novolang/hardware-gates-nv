@@ -45,6 +45,16 @@ fn test_no_file_means_kicads_severities_and_the_lcsc_field()
     test.assert_eq(empty.part_field, "LCSC")
 
 @test
+fn test_parts_left_out_of_the_order_are_listed_with_their_reasons_and_one_with_none_is_refused()
+    let p = policy("[do_not_place]\nU1 = \"the module is soldered by hand\"\nX1 = \"no footprint yet\"\n")
+    test.assert_eq(list.len(p.do_not_place), 2)
+    test.assert_eq(p.do_not_place[0].ref, "U1")
+    test.assert_eq(p.do_not_place[1].reason, "no footprint yet")
+    test.assert_eq(list.len(hgpolicy.defaults().do_not_place), 0)
+    test.assert_eq(refusal("[do_not_place]\nU1 = \"  \"\n"),
+        "gates.toml:2:1: [do_not_place] U1 gives no reason: a part left out of the order says why")
+
+@test
 fn test_a_step_export_may_be_made_optional_and_any_other_word_is_refused()
     test.assert_eq(policy("[exports]\nstep = \"optional\"\n").step, "optional")
     test.assert_eq(policy("[exports]\nstep = \"required\"\n").step, "required")

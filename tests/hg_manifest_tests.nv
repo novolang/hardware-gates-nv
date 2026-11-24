@@ -6,12 +6,10 @@ use std.fs
 use std.process
 use hgmanifest
 
-// A fresh directory `name` under tests/_work, as its path.
+// A new empty directory made by `mktemp`, named after the test, as its path.
 fn fresh(name: Str) -> Str [io, fs]
-    let dir = "tests/_work/${name}"
-    process.run("rm -rf ${dir}")
-    fs.mkdir_all(dir)
-    dir
+    match process.run("mktemp -d /tmp/hg-${name}-XXXXXX")
+        (out, _) => str.trim(out)
 
 @test
 fn test_the_manifest_lists_inputs_and_outputs_sorted_with_their_hashes() [io, fs]

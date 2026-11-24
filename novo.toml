@@ -1,6 +1,6 @@
 [package]
 name        = "hardware-gates-nv"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "Gates for a KiCad project: runs the electrical and the design rule checks of kicad-cli, reads their JSON reports, and answers pass or the violations with their sheet or board position under a severity policy the project keeps in a TOML file.  Runs the exports a revision needs (Gerbers and drill files, positions, bill of materials, schematic PDF, STEP) with the flags KiCad 8 to 10 accept, and writes a manifest of what was produced with hashes, so that a later run can tell whether the outputs belong to the checked-in design."
 license     = "Apache-2.0"
 

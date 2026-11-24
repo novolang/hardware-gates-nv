@@ -1,6 +1,6 @@
 // hg_run_tests — the gates and the exports against a real kicad-cli.
 //
-// Each test copies a fixture project of tests/fixtures into tests/_work
+// Each test copies a fixture project of tests/fixtures into a new directory
 // (a Flatpak sees the home directory and not /tmp), runs the gates of a
 // revision on the copy, and reads what the run wrote.  The suite skips
 // with a note when kicad-cli is not installed.
@@ -23,10 +23,16 @@ fn here() -> Str [io]
     match process.run("pwd")
         (out, _) => str.trim(out)
 
-// A copy of the fixture project `name` under tests/_work, as its absolute path.
+// A new empty directory made by `mktemp` under the home directory (the
+// Flatpak of KiCad sees only that), named after the test.
+fn scratch(name: Str) -> Str [io, fs]
+    match process.run("mkdir -p \"\$HOME/.cache\" && mktemp -d \"\$HOME/.cache/hg-${name}-XXXXXX\"")
+        (out, _) => str.trim(out)
+
+// A copy of the fixture project `name` in a new directory, as its absolute path.
 fn copy_of(name: Str) -> Str [io, fs]
-    let dest = "${here()}/tests/_work/run_${name}"
-    sh("rm -rf ${dest} && mkdir -p ${dest} && cp -r tests/fixtures/${name}/hardware ${dest}/")
+    let dest = scratch("run-${name}")
+    sh("cp -r tests/fixtures/${name}/hardware ${dest}/")
     dest
 
 // The gate of revision `rev` of the fixture `name`, run for real; `None`
@@ -223,8 +229,8 @@ fn test_a_project_with_no_board_and_no_schematic_is_refused_and_a_bad_policy_is_
     match hgcli.locate()
         Err(_) => println("skipped: kicad-cli is not installed")
         Ok(k)  =>
-            let empty = "${here()}/tests/_work/run_empty"
-            sh("rm -rf ${empty} && mkdir -p ${empty}/hardware")
+            let empty = scratch("run-empty")
+            sh("mkdir -p ${empty}/hardware")
             match hgrun.run(empty, "rev-A", k)
                 Ok(_)  => test.assert(false)
                 Err(e) => test.assert_eq(e.message(),
@@ -276,10 +282,10 @@ fn test_the_layers_of_a_gerber_set_follow_the_copper_the_board_declares()
 @test
 fn test_a_release_that_lacks_a_flag_cannot_run_the_export_and_says_which_flag() [io, fs]
     let k = Kicad { cmd: "echo", version: "8.0.0", major: 8 }
-    let e = hgexport.positions(k, "b.kicad_pcb", "tests/_work/nowhere", 0)
+    let e = hgexport.positions(k, "b.kicad_pcb", "/tmp/hg-nowhere", 0)
     test.assert_eq(e.ok, false)
-    test.assert_eq(e.detail, "kicad-cli 8.0.0 does not list --side, --format, --units")
+    test.assert_eq(e.detail, "kicad-cli 8.0.0 does not list --side, --format, --units, --use-drill-file-origin")
     test.assert_eq(hgexport.gerbers(k, "b", "r", 0).detail,
-        "kicad-cli 8.0.0 does not list --layers, --subtract-soldermask")
+        "kicad-cli 8.0.0 does not list --layers, --subtract-soldermask, --use-drill-file-origin")
     test.assert(str.starts_with(hgexport.drill(k, "b", "r", 0).detail, "kicad-cli 8.0.0 does not list --format"))
     test.assert(str.starts_with(hgexport.bom(k, "s", "LCSC", "r", 0).detail, "kicad-cli 8.0.0 does not list --fields"))

@@ -13,12 +13,12 @@ use hgrun
 fn fake(mode: Str) -> Kicad
     Kicad { cmd: "FAKE_MODE=${mode} bash tests/fake_kicad.sh", version: "10.0.0", major: 10 }
 
-// The directory `name` under tests/_work, empty and absolute.
+// A new empty directory made by `mktemp` under the home directory (the
+// Flatpak of KiCad sees only that), named after the test.
 fn fresh(name: Str) -> Str [io, fs]
-    let here = str.trim(hgcli.run("pwd").output)
-    let dir = "${here}/tests/_work/${name}"
-    test.assert_eq(hgcli.run("rm -rf ${dir} && mkdir -p ${dir}").status, 0)
-    dir
+    let made = hgcli.run("mkdir -p \"\$HOME/.cache\" && mktemp -d \"\$HOME/.cache/hg-${name}-XXXXXX\"")
+    test.assert_eq(made.status, 0)
+    str.trim(made.output)
 
 // The same time far in the future, which no file written now reaches.
 fn future() -> Int
