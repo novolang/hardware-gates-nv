@@ -74,10 +74,34 @@ pub fn version_line(text: Str) -> Str []
     else
         hits[0]
 
-// What a command printed and the status it exited with.
-pub fn run(cmd: Str) -> Ran [io]
+// Whether the output of a failed command is one of the errors the Flatpak
+// raises by itself, at random, and that a second try does not repeat.
+fn transient(output: Str) -> Bool []
+    str.contains(output, "invalid merge-dirs") or str.contains(output, "bwrap: Can't") or str.contains(output, "bwrap: execvp")
+
+// What a command printed and the status it exited with, tried again up to
+// `tries` times with `pause` seconds between when it failed with a transient
+// error of the Flatpak (see `transient`).  Any other failure is answered at
+// once.
+pub fn run_retrying(cmd: Str, tries: Int, pause: Int) -> Ran [io]
+    var r = once(cmd)
+    var left = tries - 1
+    while r.status != 0 and left > 0 and transient(r.output)
+        if pause > 0
+            let _ = process.run("sleep ${pause}")
+        r = once(cmd)
+        left -= 1
+    r
+
+// One try of the command.
+fn once(cmd: Str) -> Ran [io]
     match process.run("( ${cmd} ) 2>&1")
         (out, code) => Ran { status: code, output: out }
+
+// What a command printed and the status it exited with, with the retries
+// of `run_retrying`: five tries, two seconds apart.
+pub fn run(cmd: Str) -> Ran [io]
+    run_retrying(cmd, 5, 2)
 
 // The first of the commands `tries` that answers `version` with a
 // release of 8 to 10, with the fault of the last release it refused, or
@@ -102,10 +126,14 @@ pub fn locate_among(tries: [Str]) -> Result<Kicad, HgFault> [io]
 // org.freedesktop.Platform.GL.default has invalid merge-dirs`), and a failed
 // `--help` reads as a missing flag; every Flatpak call here therefore waits
 // on one lock file with `flock`, and a machine with no `flock` is tried
-// without it.
+// without it.  A shell with no session (no `XDG_RUNTIME_DIR` and no bus
+// address, as in a scrubbed environment) starts its own helper for every
+// run, and those race; the call is given the home directory and the session
+// of the user when the environment has none, and a run that still fails with one of the
+// Flatpak's own random errors is tried again (`run_retrying`).
 pub fn locate() -> Result<Kicad, HgFault> [io]
     locate_among(["kicad-cli",
-        "flock /tmp/hardware-gates-nv-flatpak.lock flatpak run --command=kicad-cli org.kicad.KiCad",
+        "env HOME=\${HOME:-\$(getent passwd \$(id -u) | cut -d: -f6)} XDG_RUNTIME_DIR=\${XDG_RUNTIME_DIR:-/run/user/\$(id -u)} DBUS_SESSION_BUS_ADDRESS=\${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/\$(id -u)/bus} flock /tmp/hardware-gates-nv-flatpak.lock flatpak run --command=kicad-cli org.kicad.KiCad",
         "flatpak run --command=kicad-cli org.kicad.KiCad"])
 
 // The text of `--help` for a subcommand, such as `pcb export gerbers`.

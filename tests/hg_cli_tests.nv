@@ -68,3 +68,32 @@ fn test_a_warning_printed_ahead_of_the_version_does_not_hide_the_release() [io]
             test.assert_eq(k.major, 10)
     test.assert_eq(hgcli.version_line("warning\n 9.0.1 \n"), "9.0.1")
     test.assert_eq(hgcli.version_line("no number here"), "no number here")
+
+// A new empty directory made by `mktemp`, as its path.
+fn scratch() -> Str [io]
+    str.trim(hgcli.run("mktemp -d /tmp/hg-cli-XXXXXX").output)
+
+// How many lines the file `path` holds.
+fn count_lines(path: Str) -> Int [io, fs]
+    list.len(list.filter(str.split(fs.read(path) ?? "", "\n"), l => l != ""))
+
+@test
+fn test_a_random_error_of_the_flatpak_is_tried_again_and_the_second_try_is_answered() [io, fs]
+    let d = scratch()
+    let cmd = "if [ -e ${d}/seen ]; then echo fine; else : > ${d}/seen; echo 'error: Extension x has invalid merge-dirs'; exit 1; fi"
+    let r = hgcli.run_retrying(cmd, 3, 1)
+    test.assert_eq(r.status, 0)
+    test.assert_eq(str.trim(r.output), "fine")
+
+@test
+fn test_an_error_that_does_not_go_away_is_answered_after_the_last_try_and_any_other_failure_at_once() [io, fs]
+    let d = scratch()
+    let cmd = "echo try >> ${d}/n; echo \"bwrap: Can't mkdir /tmp/.X11-unix\"; exit 1"
+    let r = hgcli.run_retrying(cmd, 3, 0)
+    test.assert_eq(r.status, 1)
+    test.assert(str.contains(r.output, "bwrap: Can't mkdir"))
+    test.assert_eq(count_lines("${d}/n"), 3)
+    let other = hgcli.run_retrying("echo try >> ${d}/m; echo boom; exit 2", 3, 0)
+    test.assert_eq(other.status, 2)
+    test.assert_eq(count_lines("${d}/m"), 1)
+    test.assert_eq(hgcli.run("echo fine").output, "fine\n")

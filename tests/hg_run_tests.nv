@@ -26,7 +26,7 @@ fn here() -> Str [io]
 // A new empty directory made by `mktemp` under the home directory (the
 // Flatpak of KiCad sees only that), named after the test.
 fn scratch(name: Str) -> Str [io, fs]
-    match process.run("mkdir -p \"\$HOME/.cache\" && mktemp -d \"\$HOME/.cache/hg-${name}-XXXXXX\"")
+    match process.run("h=\"\${HOME:-\$(getent passwd \$(id -u) | cut -d: -f6)}\"; mkdir -p \"\$h/.cache\" && mktemp -d \"\$h/.cache/hg-${name}-XXXXXX\"")
         (out, _) => str.trim(out)
 
 // A copy of the fixture project `name` in a new directory, as its absolute path.

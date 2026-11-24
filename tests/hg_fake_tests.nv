@@ -16,7 +16,7 @@ fn fake(mode: Str) -> Kicad
 // A new empty directory made by `mktemp` under the home directory (the
 // Flatpak of KiCad sees only that), named after the test.
 fn fresh(name: Str) -> Str [io, fs]
-    let made = hgcli.run("mkdir -p \"\$HOME/.cache\" && mktemp -d \"\$HOME/.cache/hg-${name}-XXXXXX\"")
+    let made = hgcli.run("h=\"\${HOME:-\$(getent passwd \$(id -u) | cut -d: -f6)}\"; mkdir -p \"\$h/.cache\" && mktemp -d \"\$h/.cache/hg-${name}-XXXXXX\"")
     test.assert_eq(made.status, 0)
     str.trim(made.output)
 

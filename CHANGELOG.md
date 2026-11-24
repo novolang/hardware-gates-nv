@@ -11,6 +11,10 @@ with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
 - The Gerber files, the drill files and the position file are all written relative to the board's auxiliary axis origin (`--use-drill-file-origin` for the Gerbers and the positions, `--drill-origin plot` for the drill files), the way the Fabrication Toolkit writes them. Before, the Gerbers and the drill files were at the page origin, and a placement file made relative to the auxiliary origin did not match them: a first order at JLCPCB drew every part about 12 mm off. A board with no auxiliary origin is unchanged.
 
+### Fixed
+
+- Runs of the Flatpak of KiCad are made one at a time (`flock`), with the home directory and the session of the user when the environment has none, and a run that fails with one of the Flatpak's own random errors (`invalid merge-dirs`, `bwrap: Can't mkdir`) is tried again. Before, two runs at once, or a scrubbed environment, failed at random; a warning printed ahead of the version no longer hides the release.
+
 ### Added
 
 - `[do_not_place]` in the policy: parts left out of the order on purpose, each with its reason; one with no reason is refused.
